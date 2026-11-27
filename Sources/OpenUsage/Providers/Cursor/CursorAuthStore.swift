@@ -64,6 +64,19 @@ struct CursorAuthStore: Sendable {
         let hasSQLiteAuth = sqliteAccessToken != nil || sqliteRefreshToken != nil
         let hasKeychainAuth = keychainAccessToken != nil || keychainRefreshToken != nil
 
+        // TheOrcDev fork: the Cursor app's state DB can hold a dead session while the Cursor CLI
+        // (`agent` / `cursor-agent`) keeps a live one in the keychain. Prefer the keychain whenever its
+        // access token is still valid and the state DB's isn't.
+        if hasSQLiteAuth, hasKeychainAuth,
+           let keychainExpiry = keychainAccessToken.flatMap(Self.tokenExpiration), keychainExpiry > now(),
+           (sqliteAccessToken.flatMap(Self.tokenExpiration).map { $0 <= now() } ?? true) {
+            return CursorAuthState(
+                accessToken: keychainAccessToken,
+                refreshToken: keychainRefreshToken,
+                source: .keychain
+            )
+        }
+
         if hasSQLiteAuth {
             let sqliteSubject = Self.tokenSubject(sqliteAccessToken)
             let keychainSubject = Self.tokenSubject(keychainAccessToken)
