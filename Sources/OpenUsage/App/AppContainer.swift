@@ -15,6 +15,8 @@ final class AppContainer {
     /// Anonymous, opt-out usage telemetry (daily rollups). Exposed so Settings can toggle it and the
     /// app-termination hook can flush any queued events.
     let telemetry: TelemetryRecorder
+    /// TheOrcDev fork: 30-day token spend from local Claude/Codex session logs.
+    let tokenSpend = TokenSpendStore()
     /// Read-only usage API on 127.0.0.1:6736 for other local apps (silently off when the port is taken).
     private let localAPI: LocalUsageServer
     // A `let` of a `Sendable` `Task` is implicitly nonisolated, so the nonisolated `deinit` can cancel it.
@@ -105,6 +107,7 @@ final class AppContainer {
             )
         })
         self.refreshTask = Self.startPeriodicRefresh(dataStore: dataStore, telemetry: telemetry)
+        tokenSpend.start()
         localAPI.start()
     }
 

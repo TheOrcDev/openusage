@@ -369,10 +369,8 @@ struct DashboardView: View {
                 .padding(.vertical, 24)
                 .padding(.horizontal, 16)
         } else {
-            WidgetGroupedListView(
-                reorderSpaceName: Self.reorderSpace,
-                reorderLift: $reorderLift
-            )
+            // TheOrcDev fork: accordion of provider families + 30-day token summary.
+            AccountsAccordionView()
         }
     }
 

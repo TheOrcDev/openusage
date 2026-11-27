@@ -1,0 +1,413 @@
+import Foundation
+import Darwin
+
+/// TheOrcDev fork: 30-day token spend from local session logs, matching ~/bin/orc-costs
+/// (tokens.py / claude_cost.py / codex_cost.py):
+/// - Claude: every `~/.claude*/projects/**/*.jsonl` (symlinked roots like ~/.claude-hub deduped by real
+///   path); lines with `usage`, skipping `<synthetic>`; deduped by `message.id` + `requestId`.
+/// - Codex: every `~/.codex*/sessions` + `archived_sessions` and the Ogre mirror `~/UsageArchive/codex-unz`;
+///   `last_token_usage` events, model from `turn_context`/`session_meta`; files deduped by name.
+/// Files are read incrementally (appended bytes only) and kept in memory between passes.
+struct TokenSpendSummary: Sendable, Equatable {
+    struct Family: Sendable, Equatable, Identifiable {
+        var id: String { name }
+        var name: String
+        var tokens: Int64
+        var outputTokens: Int64
+        var cost: Double
+    }
+
+    var families: [Family]
+    var days: Int
+    var computedAt: Date
+    var scanSeconds: Double
+
+    var totalTokens: Int64 { families.reduce(0) { $0 + $1.tokens } }
+    var totalCost: Double { families.reduce(0) { $0 + $1.cost } }
+}
+
+final class TokenSpendScanner: @unchecked Sendable {
+    private struct ClaudeRec {
+        var key: UInt64
+        var ts: Int64
+        var model: Int32
+        var input: Int64
+        var output: Int64
+        var cacheWrite: Int64
+        var cacheRead: Int64
+    }
+
+    private struct CodexRec {
+        var ts: Int64
+        var model: Int32
+        var input: Int64      // non-cached input
+        var output: Int64
+        var cached: Int64
+    }
+
+    private struct FileState {
+        var offset: UInt64 = 0
+        var model: Int32 = -1
+        var claude: [ClaudeRec] = []
+        var codex: [CodexRec] = []
+    }
+
+    private var claudeFiles: [String: FileState] = [:]
+    private var codexFiles: [String: FileState] = [:]
+    private var models: [String] = []
+    private var modelIndex: [String: Int32] = [:]
+    private let lock = NSLock()
+    let days: Int
+
+    init(days: Int = 30) {
+        self.days = days
+    }
+
+    // MARK: - Pricing (per 1M tokens), copied from ~/bin/orc-costs/claude_cost.py
+
+    private static let claudeRates: [String: (Double, Double, Double, Double)] = [
+        "opus-5-5": (4, 20, 5, 0.2), "fable-5-1": (10, 50, 12.5, 0.25), "opus-5": (5, 25, 6.25, 0.5),
+        "fable-5": (10, 50, 12.5, 1.0), "fable-5-2": (8, 40, 10, 0.2), "opus-4-8": (5, 25, 6.25, 0.5),
+        "opus-4-7": (5, 25, 6.25, 0.5), "sonnet-5-5": (2, 10, 2.5, 0.2), "sonnet-5": (2, 10, 2.5, 0.2),
+        "haiku-5-5": (0.1, 0.5, 0.125, 0.01), "sonnet-4-6": (3, 15, 3.75, 0.3)
+    ]
+
+    private static func claudeRate(_ model: String) -> (Double, Double, Double, Double)? {
+        let last = model.split(separator: "/").last.map(String.init) ?? model
+        return claudeRates[last.replacingOccurrences(of: "claude-", with: "")]
+    }
+
+    /// Codex prices from ~/bin/orc-costs/litellm.json (the dict that contains "gpt-6.1-sol"), like codex_cost.py.
+    private static func loadCodexRates() -> [String: (i: Double, cr: Double, o: Double)] {
+        let path = ("~/bin/orc-costs/litellm.json" as NSString).expandingTildeInPath
+        guard let data = FileManager.default.contents(atPath: path),
+              let root = try? JSONSerialization.jsonObject(with: data)
+        else { return [:] }
+        func find(_ object: Any) -> [String: Any]? {
+            if let dict = object as? [String: Any] {
+                if dict["gpt-6.1-sol"] != nil { return dict }
+                for value in dict.values { if let hit = find(value) { return hit } }
+            } else if let array = object as? [Any] {
+                for value in array { if let hit = find(value) { return hit } }
+            }
+            return nil
+        }
+        guard let table = find(root) else { return [:] }
+        var rates: [String: (i: Double, cr: Double, o: Double)] = [:]
+        for (model, value) in table {
+            guard let entry = value as? [String: Any],
+                  let i = ProviderParse.number(entry["i"]),
+                  let o = ProviderParse.number(entry["o"])
+            else { continue }
+            rates[model] = (i, ProviderParse.number(entry["cr"]) ?? i * 0.1, o)
+        }
+        return rates
+    }
+
+    // MARK: - Scan
+
+    func scan(now: Date = Date()) -> TokenSpendSummary {
+        lock.lock()
+        defer { lock.unlock() }
+        let start = Date()
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let fileCutoff = now.addingTimeInterval(-Double(days + 1) * 86400)
+        let cutoff = Int64(now.timeIntervalSince1970) - Int64(days) * 86400
+
+        // Claude
+        let claudeRoots = Self.uniqueRealRoots(Self.homeEntries(home, prefix: ".claude").map { "\($0)/projects" })
+        let claudeList = Self.jsonlFiles(in: claudeRoots, modifiedAfter: fileCutoff)
+        var nextClaude: [String: FileState] = [:]
+        for path in claudeList {
+            var state = claudeFiles[path] ?? FileState()
+            readIncrementally(path: path, state: &state) { line, state in self.parseClaude(line, into: &state) }
+            state.claude.removeAll { $0.ts < cutoff }
+            nextClaude[path] = state
+        }
+        claudeFiles = nextClaude
+
+        // Codex
+        var codexRoots: [String] = []
+        for entry in Self.homeEntries(home, prefix: ".codex") {
+            codexRoots.append("\(entry)/sessions")
+            codexRoots.append("\(entry)/archived_sessions")
+        }
+        codexRoots.append("\(home)/UsageArchive/codex-unz")
+        codexRoots = Self.uniqueRealRoots(codexRoots)
+        let codexList = Self.jsonlFiles(in: codexRoots, modifiedAfter: fileCutoff)
+        var nextCodex: [String: FileState] = [:]
+        for path in codexList {
+            var state = codexFiles[path] ?? FileState()
+            readIncrementally(path: path, state: &state) { line, state in self.parseCodex(line, into: &state) }
+            state.codex.removeAll { $0.ts < cutoff }
+            nextCodex[path] = state
+        }
+        codexFiles = nextCodex
+
+        // Aggregate Claude (dedupe message.id + requestId within the window).
+        var seen = Set<UInt64>()
+        var claudeTokens: Int64 = 0, claudeOut: Int64 = 0, claudeCost = 0.0
+        for path in claudeList {
+            guard let state = claudeFiles[path] else { continue }
+            for rec in state.claude where rec.ts >= cutoff && seen.insert(rec.key).inserted {
+                claudeTokens += rec.input + rec.output + rec.cacheWrite + rec.cacheRead
+                claudeOut += rec.output
+                if rec.model >= 0, let r = Self.claudeRate(models[Int(rec.model)]) {
+                    claudeCost += (Double(rec.input) * r.0 + Double(rec.output) * r.1
+                        + Double(rec.cacheWrite) * r.2 + Double(rec.cacheRead) * r.3) / 1e6
+                }
+            }
+        }
+
+        // Aggregate Codex (dedupe files by name, first root wins).
+        let codexRates = Self.loadCodexRates()
+        var seenNames = Set<String>()
+        var codexTokens: Int64 = 0, codexOut: Int64 = 0, codexCost = 0.0
+        for path in codexList {
+            guard seenNames.insert((path as NSString).lastPathComponent).inserted,
+                  let state = codexFiles[path] else { continue }
+            for rec in state.codex where rec.ts >= cutoff {
+                codexTokens += rec.input + rec.output + rec.cached
+                codexOut += rec.output
+                if rec.model >= 0, let r = codexRates[models[Int(rec.model)]] {
+                    codexCost += (Double(rec.input) * r.i + Double(rec.cached) * r.cr + Double(rec.output) * r.o) / 1e6
+                }
+            }
+        }
+
+        let elapsed = Date().timeIntervalSince(start)
+        return TokenSpendSummary(
+            families: [
+                .init(name: "Claude", tokens: claudeTokens, outputTokens: claudeOut, cost: claudeCost),
+                .init(name: "Codex", tokens: codexTokens, outputTokens: codexOut, cost: codexCost)
+            ],
+            days: days,
+            computedAt: now,
+            scanSeconds: elapsed
+        )
+    }
+
+    // MARK: - Files
+
+    private static func homeEntries(_ home: String, prefix: String) -> [String] {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: home)) ?? []
+        return names.filter { $0.hasPrefix(prefix) }.sorted().map { "\(home)/\($0)" }
+    }
+
+    private static func uniqueRealRoots(_ roots: [String]) -> [String] {
+        var seen = Set<String>()
+        var result: [String] = []
+        for root in roots {
+            var isDir: ObjCBool = false
+            let real = (root as NSString).resolvingSymlinksInPath
+            guard FileManager.default.fileExists(atPath: real, isDirectory: &isDir), isDir.boolValue,
+                  seen.insert(real).inserted else { continue }
+            result.append(real)
+        }
+        return result
+    }
+
+    private static func jsonlFiles(in roots: [String], modifiedAfter cutoff: Date) -> [String] {
+        var files: [String] = []
+        let keys: [URLResourceKey] = [.contentModificationDateKey, .isRegularFileKey]
+        for root in roots {
+            guard let enumerator = FileManager.default.enumerator(
+                at: URL(fileURLWithPath: root), includingPropertiesForKeys: keys
+            ) else { continue }
+            for case let url as URL in enumerator where url.pathExtension == "jsonl" {
+                guard let values = try? url.resourceValues(forKeys: Set(keys)),
+                      values.isRegularFile == true,
+                      (values.contentModificationDate ?? .distantPast) >= cutoff
+                else { continue }
+                files.append(url.path)
+            }
+        }
+        return files
+    }
+
+    /// Reads bytes appended since the last pass, handing each complete line to `handle`.
+    private func readIncrementally(path: String, state: inout FileState, handle: (UnsafeRawBufferPointer, inout FileState) -> Void) {
+        let fd = open(path, O_RDONLY)
+        guard fd >= 0 else { return }
+        defer { close(fd) }
+        var info = stat()
+        guard fstat(fd, &info) == 0 else { return }
+        let size = UInt64(info.st_size)
+        if size < state.offset { state = FileState() }  // truncated / replaced
+        guard size > state.offset else { return }
+        guard lseek(fd, off_t(state.offset), SEEK_SET) >= 0 else { return }
+
+        let chunkSize = 8 << 20
+        var carry = [UInt8]()
+        var buffer = [UInt8](repeating: 0, count: chunkSize)
+        var consumed = state.offset
+        while true {
+            let n = buffer.withUnsafeMutableBytes { read(fd, $0.baseAddress, chunkSize) }
+            if n <= 0 { break }
+            carry.append(contentsOf: buffer[0..<n])
+            var lineStart = 0
+            carry.withUnsafeBytes { raw in
+                let base = raw.baseAddress!
+                var cursor = 0
+                while cursor < raw.count {
+                    guard let hit = memchr(base + cursor, 0x0A, raw.count - cursor) else { break }
+                    let end = base.distance(to: UnsafeRawPointer(hit))
+                    handle(UnsafeRawBufferPointer(start: base + lineStart, count: end - lineStart), &state)
+                    cursor = end + 1
+                    lineStart = cursor
+                }
+            }
+            consumed += UInt64(lineStart)
+            carry.removeFirst(lineStart)
+        }
+        state.offset = consumed  // an unterminated trailing line is re-read next pass
+    }
+
+    // MARK: - Parsing
+
+    private static func contains(_ line: UnsafeRawBufferPointer, _ needle: StaticString) -> Bool {
+        guard let base = line.baseAddress, line.count >= needle.utf8CodeUnitCount else { return false }
+        return memmem(base, line.count, needle.utf8Start, needle.utf8CodeUnitCount) != nil
+    }
+
+    private func intern(_ model: String) -> Int32 {
+        if let index = modelIndex[model] { return index }
+        let index = Int32(models.count)
+        models.append(model)
+        modelIndex[model] = index
+        return index
+    }
+
+    private struct ClaudeLine: Decodable {
+        struct Usage: Decodable {
+            var input_tokens: Int64?
+            var output_tokens: Int64?
+            var cache_creation_input_tokens: Int64?
+            var cache_read_input_tokens: Int64?
+        }
+        struct Message: Decodable {
+            var id: String?
+            var model: String?
+            var usage: Usage?
+        }
+        var timestamp: String?
+        var requestId: String?
+        var message: Message?
+    }
+
+    private struct CodexMeta: Decodable {
+        struct Payload: Decodable { var model: String? }
+        var payload: Payload?
+    }
+
+    private struct CodexTokens: Decodable {
+        struct Usage: Decodable {
+            var input_tokens: Int64?
+            var cached_input_tokens: Int64?
+            var output_tokens: Int64?
+        }
+        struct Info: Decodable { var last_token_usage: Usage? }
+        struct Payload: Decodable { var info: Info? }
+        var timestamp: String?
+        var payload: Payload?
+    }
+
+    private let decoder = JSONDecoder()
+
+    private func parseClaude(_ line: UnsafeRawBufferPointer, into state: inout FileState) {
+        guard Self.contains(line, "\"usage\"") else { return }
+        let data = Data(line)
+        guard let parsed = try? decoder.decode(ClaudeLine.self, from: data),
+              let message = parsed.message, let usage = message.usage,
+              let model = message.model, model != "<synthetic>",
+              let ts = Self.epoch(parsed.timestamp)
+        else { return }
+        let key = Self.fnv1a("\(message.id ?? "nil")|\(parsed.requestId ?? "nil")")
+        state.claude.append(ClaudeRec(
+            key: key, ts: ts, model: intern(model),
+            input: usage.input_tokens ?? 0, output: usage.output_tokens ?? 0,
+            cacheWrite: usage.cache_creation_input_tokens ?? 0, cacheRead: usage.cache_read_input_tokens ?? 0
+        ))
+    }
+
+    private func parseCodex(_ line: UnsafeRawBufferPointer, into state: inout FileState) {
+        if Self.contains(line, "\"turn_context\"") || Self.contains(line, "\"session_meta\"") {
+            if let meta = try? decoder.decode(CodexMeta.self, from: Data(line)), let model = meta.payload?.model {
+                state.model = intern(model)
+            }
+        }
+        guard Self.contains(line, "\"last_token_usage\""),
+              let parsed = try? decoder.decode(CodexTokens.self, from: Data(line)),
+              let usage = parsed.payload?.info?.last_token_usage,
+              let ts = Self.epoch(parsed.timestamp)
+        else { return }
+        let cached = usage.cached_input_tokens ?? 0
+        state.codex.append(CodexRec(
+            ts: ts, model: state.model,
+            input: (usage.input_tokens ?? 0) - cached, output: usage.output_tokens ?? 0, cached: cached
+        ))
+    }
+
+    /// "YYYY-MM-DDTHH:MM:SS…" (UTC) → epoch seconds.
+    private static func epoch(_ value: String?) -> Int64? {
+        guard let value else { return nil }
+        let u = Array(value.utf8.prefix(19))
+        guard u.count == 19 else { return nil }
+        func num(_ a: Int, _ b: Int) -> Int32? {
+            var n: Int32 = 0
+            for i in a..<b {
+                let c = u[i]
+                guard c >= 48, c <= 57 else { return nil }
+                n = n * 10 + Int32(c - 48)
+            }
+            return n
+        }
+        guard let y = num(0, 4), let mo = num(5, 7), let d = num(8, 10),
+              let h = num(11, 13), let mi = num(14, 16), let s = num(17, 19) else { return nil }
+        var t = tm()
+        t.tm_year = y - 1900; t.tm_mon = mo - 1; t.tm_mday = d
+        t.tm_hour = h; t.tm_min = mi; t.tm_sec = s
+        return Int64(timegm(&t))
+    }
+
+    private static func fnv1a(_ string: String) -> UInt64 {
+        var hash: UInt64 = 0xcbf29ce484222325
+        for byte in string.utf8 {
+            hash ^= UInt64(byte)
+            hash = hash &* 0x100000001b3
+        }
+        return hash
+    }
+}
+
+/// Owns the scanner and refreshes the summary off the main thread every few minutes.
+@MainActor
+@Observable
+final class TokenSpendStore {
+    private(set) var summary: TokenSpendSummary?
+    private(set) var isScanning = false
+    private let scanner = TokenSpendScanner(days: 30)
+    private var loop: Task<Void, Never>?
+    static let interval: Duration = .seconds(300)
+
+    func start() {
+        guard loop == nil else { return }
+        loop = Task { [weak self] in
+            while !Task.isCancelled {
+                await self?.scanOnce()
+                try? await Task.sleep(for: Self.interval)
+            }
+        }
+    }
+
+    func scanOnce() async {
+        guard !isScanning else { return }
+        isScanning = true
+        let scanner = scanner
+        let result = await Task.detached(priority: .utility) { scanner.scan() }.value
+        summary = result
+        isScanning = false
+        let parts = result.families.map { "\($0.name)=\($0.tokens) tokens ~$\(Int($0.cost))" }.joined(separator: ", ")
+        AppLog.info(.config, "token spend \(result.days)d: \(parts) (scan \(String(format: "%.1f", result.scanSeconds))s)")
+    }
+}
