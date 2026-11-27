@@ -26,18 +26,32 @@ final class AppContainer {
         // order is the default provider order (`LayoutStore.orderedProviderIDs` falls back to it, and
         // `resetToDefault` seeds it), so the dashboard, Customize sections, and the per-provider reset
         // menu all read this way.
-        let providers: [ProviderRuntime] = [
-            ClaudeProvider(),
-            CodexProvider(),
+        // TheOrcDev fork: every Claude / Codex login in the local CLIProxyAPI hub gets its own row,
+        // plus a Grok Bot row (Cursor's "Sand" allowance). Discovered once at launch.
+        let hubAccounts = CLIProxyHub.discoverAccounts()
+        let hubClaude = hubAccounts.filter { $0.type == "claude" }.map { HubClaudeProvider(account: $0) }
+        let hubCodex = hubAccounts.filter { $0.type == "codex" }.map { HubCodexProvider(account: $0) }
+        let grokBot = GrokBotProvider()
+        let forkDefaultMetricIDs = hubClaude.flatMap(\.defaultMetricIDs)
+            + hubCodex.flatMap(\.defaultMetricIDs)
+            + grokBot.defaultMetricIDs
+        AppLog.info(.config, "fork: \(hubClaude.count) Claude + \(hubCodex.count) Codex hub accounts")
+        var providers: [ProviderRuntime] = [ClaudeProvider()]
+        providers += hubClaude as [ProviderRuntime]
+        providers.append(CodexProvider())
+        providers += hubCodex as [ProviderRuntime]
+        providers += [
             CursorProvider(),
+            grokBot,
             AntigravityProvider(),
             DevinProvider(),
             GrokProvider()
-        ]
+        ] as [ProviderRuntime]
         let registry = WidgetRegistry.from(providers)
         let enablement = ProviderEnablementStore()
         let layout = LayoutStore(
             registry: registry,
+            defaultMetricIDs: DefaultLayout.metricIDs + forkDefaultMetricIDs,
             isProviderEnabled: { [enablement] in enablement.isEnabled($0) }
         )
         let dataStore = WidgetDataStore(
