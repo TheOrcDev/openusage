@@ -18,6 +18,9 @@ final class UpdaterController {
     /// single source of truth rather than a cached property.
     static let betaChannelDefaultsKey = "betaUpdatesEnabled"
 
+    /// TheOrcDev fork: hard kill switch for Sparkle auto-updates.
+    static let updatesDisabledInFork = true
+
     // Two delegates on purpose: SPUUpdaterDelegate is main-actor isolated in Sparkle, while
     // SPUStandardUserDriverDelegate is nonisolated. Conforming to both from one class would infer a
     // single isolation and break one of the two conformances under Swift 6.
@@ -56,6 +59,12 @@ final class UpdaterController {
     /// Starts the updater if (and only if) this build ships an appcast feed. Safe to call once at launch.
     func start() {
         guard controller == nil else { return }
+        // TheOrcDev fork: pinned to 0.7.0. Auto-updates are permanently disabled so Sparkle can never
+        // pull upstream 0.8.x, even if a SUFeedURL ends up in the Info.plist.
+        if Self.updatesDisabledInFork {
+            AppLog.info(.updates, "disabled: TheOrcDev fork pinned to 0.7.0")
+            return
+        }
         guard Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") != nil else {
             AppLog.info(.updates, "disabled: no SUFeedURL (unbundled or dev build)")
             return
