@@ -9,6 +9,7 @@ struct AccountsAccordionView: View {
     @Environment(LayoutStore.self) private var layout
     @Environment(WidgetDataStore.self) private var dataStore
     @AppStorage("fork.accordion.expanded") private var expandedRaw = ""
+    @AppStorage(AccountPrivacy.key) private var hideAccountEmails = true
 
     struct Family: Identifiable {
         let id: String
@@ -96,7 +97,7 @@ struct AccountsAccordionView: View {
             if isOpen {
                 Divider().padding(.horizontal, 10)
                 VStack(alignment: .leading, spacing: 8) {
-                    ForEach(family.groups) { group in
+                    ForEach(displayGroups(family.groups)) { group in
                         accountRow(group, in: family, dimmed: dimmed)
                     }
                 }
@@ -160,10 +161,11 @@ struct AccountsAccordionView: View {
     }
 
     private func summary(for family: Family, dimmed: Bool) -> String {
+        let groups = displayGroups(family.groups)
         if dimmed {
-            return family.groups.map { accountLabel($0.provider) }.joined(separator: ", ")
+            return groups.map { accountLabel($0.provider) }.joined(separator: ", ")
         }
-        let perAccount = family.groups.map { group -> (String, Double?) in
+        let perAccount = groups.map { group -> (String, Double?) in
             (accountLabel(group.provider), percentRows(group).map(Self.usedPercent).max())
         }
         let atLimit = perAccount.filter { ($0.1 ?? 0) >= 99.5 }.count
@@ -188,14 +190,13 @@ struct AccountsAccordionView: View {
         return parts.joined(separator: " · ")
     }
 
+    /// When emails are hidden, show accounts in stable id order so Account 1, 2, 3 line up.
+    private func displayGroups(_ groups: [ProviderGroup]) -> [ProviderGroup] {
+        hideAccountEmails ? groups.sorted { $0.provider.id < $1.provider.id } : groups
+    }
+
     private func accountLabel(_ provider: Provider) -> String {
-        let name = provider.displayName
-        if let range = name.range(of: " · ") { return String(name[range.upperBound...]) }
-        switch provider.id {
-        case "claude": return "~/.claude (default)"
-        case "codex": return "~/.codex (default)"
-        default: return name
-        }
+        AccountPrivacy.rowLabel(for: provider)
     }
 
     // MARK: - Account row
@@ -204,7 +205,7 @@ struct AccountsAccordionView: View {
         let rows = data(for: group)
         let bars = rows.filter { $0.kind == .percent && $0.isBounded && $0.hasData }
         let extras = rows.filter { !($0.kind == .percent && $0.isBounded) && $0.hasData && !$0.isChart }
-        let plan = dataStore.plan(for: group.provider.id)
+        let plan = AccountPrivacy.sanitize(dataStore.plan(for: group.provider.id))
         return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
                 Text(accountLabel(group.provider))
@@ -220,7 +221,7 @@ struct AccountsAccordionView: View {
                 }
             }
             if dimmed || (bars.isEmpty && extras.isEmpty) {
-                Text(dataStore.errorMessage(for: group.provider.id) ?? "No data yet")
+                Text(AccountPrivacy.sanitize(dataStore.errorMessage(for: group.provider.id)) ?? "No data yet")
                     .font(.system(size: 10))
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
@@ -241,7 +242,7 @@ struct AccountsAccordionView: View {
             Button("Refresh") {
                 Task { await dataStore.refresh(providerID: group.provider.id, force: true) }
             }
-            Button("Hide \(group.provider.displayName)") {
+            Button("Hide \(AccountPrivacy.displayName(for: group.provider))") {
                 container.enablement.setEnabled(false, for: group.provider.id)
             }
         }

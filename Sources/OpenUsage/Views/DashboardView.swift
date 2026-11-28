@@ -45,6 +45,7 @@ struct DashboardView: View {
     @State private var dashboardScrollPosition = ScrollPosition(edge: .top)
     /// Row rhythm tracks the global density setting live.
     @AppStorage(DensitySetting.key) private var density = DensitySetting.regular
+    @AppStorage(AccountPrivacy.key) private var hideAccountEmails = true
 
     private static let outerPadding: CGFloat = 14
     /// Breathing room between the bottom of the scrolling content and the pinned footer. Kept small
@@ -458,8 +459,9 @@ struct DashboardView: View {
     /// and the destructive role flags the all-providers item.
     @ViewBuilder
     private var resetMenuItems: some View {
+        let _ = hideAccountEmails
         ForEach(layout.customizeGroups, id: \.provider.id) { group in
-            Button("Reset \(group.provider.displayName)") {
+            Button("Reset \(AccountPrivacy.displayName(for: group.provider))") {
                 withAnimation(Motion.spring) { layout.resetProvider(group.provider.id) }
             }
         }

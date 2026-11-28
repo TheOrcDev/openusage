@@ -64,7 +64,7 @@ enum MenuBarContentBuilder {
             guard !metrics.isEmpty else { return nil }
             return MenuBarContent.Group(
                 providerID: group.provider.id,
-                displayName: group.provider.displayName,
+                displayName: AccountPrivacy.displayName(for: group.provider),
                 icon: group.provider.icon,
                 metrics: metrics
             )

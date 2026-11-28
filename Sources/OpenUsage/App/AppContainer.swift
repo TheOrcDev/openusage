@@ -50,6 +50,7 @@ final class AppContainer {
             GrokProvider()
         ] as [ProviderRuntime]
         let registry = WidgetRegistry.from(providers)
+        AccountPrivacy.catalog = registry.providers
         let enablement = ProviderEnablementStore()
         let layout = LayoutStore(
             registry: registry,

@@ -71,8 +71,13 @@ enum LocalUsageAPI {
         func encode(to encoder: Encoder) throws {
             var container = encoder.container(keyedBy: CodingKeys.self)
             try container.encode(snapshot.providerID, forKey: .providerId)
-            try container.encode(snapshot.displayName, forKey: .displayName)
-            try container.encode(snapshot.plan, forKey: .plan)
+            let catalog = AccountPrivacy.catalog
+            let provider = catalog.first(where: { $0.id == snapshot.providerID })
+            let displayName = provider.map { AccountPrivacy.displayName(for: $0, among: catalog) }
+                ?? AccountPrivacy.sanitize(snapshot.displayName, among: catalog)
+                ?? snapshot.displayName
+            try container.encode(displayName, forKey: .displayName)
+            try container.encode(AccountPrivacy.sanitize(snapshot.plan, among: catalog), forKey: .plan)
             try container.encode(snapshot.lines.map(WireLine.init), forKey: .lines)
             try container.encode(OpenUsageISO8601.string(from: snapshot.refreshedAt), forKey: .fetchedAt)
         }

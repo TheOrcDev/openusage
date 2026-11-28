@@ -20,6 +20,7 @@ struct WidgetGroupedListView: View {
     @State private var activeProviderID: String?
     @State private var activeMetricID: String?
     @AppStorage(DensitySetting.key) private var density = DensitySetting.regular
+    @AppStorage(AccountPrivacy.key) private var hideAccountEmails = true
 
     var body: some View {
         // Provider-section spacing is noticeably wider than the in-card row rhythm (so groups
@@ -44,7 +45,8 @@ struct WidgetGroupedListView: View {
     }
 
     private func header(_ group: ProviderGroup) -> some View {
-        ProviderSectionHeader(
+        let _ = hideAccountEmails
+        return ProviderSectionHeader(
             provider: group.provider,
             plan: dataStore.plan(for: group.provider.id),
             warning: dataStore.errorMessage(for: group.provider.id),
@@ -59,11 +61,11 @@ struct WidgetGroupedListView: View {
         .contextMenu {
             // Hides the whole provider section (Settings ▸ Providers brings it back). Mirrors the per-metric
             // "Hide" but one level up, so the verb order reads the same on a header as on a row.
-            Button("Hide \(group.provider.displayName)") {
+            Button("Hide \(AccountPrivacy.displayName(for: group.provider))") {
                 container.enablement.setEnabled(false, for: group.provider.id)
             }
             Divider()
-            Button("Refresh \(group.provider.displayName)") {
+            Button("Refresh \(AccountPrivacy.displayName(for: group.provider))") {
                 Task { await dataStore.refresh(providerID: group.provider.id, force: true) }
             }
             Button("Customize…") {
@@ -210,6 +212,7 @@ struct WidgetGroupedListView: View {
     /// pin, then a divider before the two provider-/app-level actions.
     @ViewBuilder
     private func rowMenu(_ descriptor: WidgetDescriptor, providerID: String) -> some View {
+        let _ = hideAccountEmails
         Button("Hide") {
             layout.setMetricEnabled(descriptor.id, false)
         }
@@ -226,7 +229,7 @@ struct WidgetGroupedListView: View {
         }
         Divider()
         if let provider = layout.provider(id: providerID) {
-            Button("Refresh \(provider.displayName)") {
+            Button("Refresh \(AccountPrivacy.displayName(for: provider))") {
                 Task { await dataStore.refresh(providerID: providerID, force: true) }
             }
         }

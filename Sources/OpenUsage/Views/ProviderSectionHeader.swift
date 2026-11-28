@@ -29,6 +29,7 @@ struct ProviderSectionHeader<Trailing: View>: View {
     /// Header type and icon track the density setting like the rows do, so Compact shrinks the
     /// whole section anatomy — not just the rows under it.
     @AppStorage(DensitySetting.key) private var density = DensitySetting.regular
+    @AppStorage(AccountPrivacy.key) private var hideAccountEmails = true
 
     init(provider: Provider, plan: String? = nil, warning: String? = nil, refreshing: Bool = false, staleness: StalenessHint? = nil, showsDragHandle: Bool = false, @ViewBuilder trailing: () -> Trailing) {
         self.provider = provider
@@ -41,6 +42,7 @@ struct ProviderSectionHeader<Trailing: View>: View {
     }
 
     var body: some View {
+        let _ = hideAccountEmails
         HStack(spacing: 5) {
             // A grip leading the name marks the header line as draggable to reorder providers. The
             // whole line still carries the gesture; this just makes the affordance discoverable.
@@ -56,12 +58,12 @@ struct ProviderSectionHeader<Trailing: View>: View {
                 // Name + plan keep their width and stay on one line; under width pressure (a long plan
                 // name like "Super Grok Heavy") the lower-priority stale tag truncates first instead of
                 // wrapping the name to a second line.
-                Text(provider.displayName)
+                Text(AccountPrivacy.displayName(for: provider))
                     .font(.system(size: density.headerPointSize, weight: .semibold))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
                     .layoutPriority(1)
-                if let plan {
+                if let plan = AccountPrivacy.sanitize(plan) {
                     ProviderPlanBadge(plan: plan)
                         .layoutPriority(1)
                 }
@@ -85,8 +87,8 @@ struct ProviderSectionHeader<Trailing: View>: View {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(Theme.notice)
-                    .hoverTooltip(warning)
-                    .accessibilityLabel(warning)
+                    .hoverTooltip(AccountPrivacy.sanitize(warning) ?? warning)
+                    .accessibilityLabel(AccountPrivacy.sanitize(warning) ?? warning)
             }
             Spacer(minLength: 8)
             // Match the menu-bar strip glyph: a near-zero inset lets the mark fill its box so the

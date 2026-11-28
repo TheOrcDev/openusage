@@ -23,6 +23,7 @@ struct SettingsScreen: View {
     @AppStorage(TimeFormatSetting.key) private var timeFormat = TimeFormatSetting.auto
     @AppStorage(DensitySetting.key) private var density = DensitySetting.regular
     @AppStorage(LogLevelSetting.key) private var logLevel = LogLevelSetting.fallback
+    @AppStorage(AccountPrivacy.key) private var hideAccountEmails = true
     /// Surfaced under the Advanced rows when copying the path or revealing the file fails.
     @State private var logActionError: String?
 
@@ -113,6 +114,20 @@ struct SettingsScreen: View {
                 }
             }
             section("Privacy") {
+                row("Hide account emails") {
+                    Toggle("", isOn: $hideAccountEmails)
+                        .settingsSwitchStyle()
+                        .hoverTooltip("Show emails as bil***@*** so screenshots can be shared")
+                        .onChange(of: hideAccountEmails) {
+                            AccountPrivacy.notifyChanged()
+                        }
+                }
+                Text("When sharing screenshots, emails and usernames are shown as bil***@***, the***@***, … instead of the full address.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 row("Share Anonymous Usage") {
                     Toggle("", isOn: Binding(
                         get: { container.telemetry.isEnabled },
@@ -268,7 +283,7 @@ struct SettingsScreen: View {
         HStack(spacing: 10) {
             ProviderIcon(source: provider.icon)
                 .frame(width: 18, height: 18)
-            Text(provider.displayName)
+            Text(AccountPrivacy.displayName(for: provider))
             Spacer(minLength: 8)
             Toggle("", isOn: Binding(
                 get: { container.enablement.isEnabled(provider.id) },

@@ -38,6 +38,8 @@ final class StatusItemController: NSObject {
     private var outsideClickMonitors: [Any] = []
     /// Token for the appearance-change observer; held to follow the documented removal pattern.
     private var appearanceObserver: NSObjectProtocol?
+    /// Rebuilds the menu-bar strip when account emails are shown or hidden.
+    private var accountPrivacyObserver: NSObjectProtocol?
     /// Panel top-left in screen coords, captured on show. The panel grows downward from here, so the
     /// top edge stays pinned just under the status-item button as the user resizes it.
     private var anchorTopLeft: NSPoint?
@@ -100,6 +102,15 @@ final class StatusItemController: NSObject {
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.panel.appearance = AppearanceSetting.current.nsAppearance
+            }
+        }
+        accountPrivacyObserver = NotificationCenter.default.addObserver(
+            forName: AccountPrivacy.didChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.scheduleButtonImageUpdate()
             }
         }
         // Registered once here; the controller lives for the app's whole life.
