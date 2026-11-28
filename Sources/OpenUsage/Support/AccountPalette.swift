@@ -19,6 +19,8 @@ enum AccountPalette {
 
     static let claude = Color(red: 0.85, green: 0.45, blue: 0.22)
     static let codex = Color(red: 0.10, green: 0.58, blue: 0.48)
+    static let antigravity = Color(red: 0.80, green: 0.62, blue: 0.12)
+    static let cursor = Color(red: 0.35, green: 0.34, blue: 0.84)
     static let mac = Color(red: 0.20, green: 0.51, blue: 0.93)
     static let ogre = Color(red: 0.55, green: 0.33, blue: 0.80)
 
@@ -30,8 +32,10 @@ enum AccountPalette {
 
     static func provider(_ name: String) -> Color {
         switch name.lowercased() {
-        case "claude": return claude
-        case "codex": return codex
+        case "claude", "claude hub": return claude
+        case "codex", "codex hub": return codex
+        case "antigravity": return antigravity
+        case "cursor": return cursor
         case "mac": return mac
         case "ogre": return ogre
         default: return color(for: name.lowercased(), in: [name.lowercased()])

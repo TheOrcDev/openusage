@@ -17,6 +17,16 @@ final class AccountPaletteTests: XCTestCase {
         XCTAssertEqual(Set(descriptions).count, ids.count)
     }
 
+    func testProviderColorsDistinguishTheFourCardSources() {
+        let names = ["Claude Hub", "Codex Hub", "Antigravity", "Cursor"]
+        let descriptions = names.map { String(describing: AccountPalette.provider($0)) }
+        XCTAssertEqual(Set(descriptions).count, names.count)
+        XCTAssertEqual(
+            String(describing: AccountPalette.provider("Claude")),
+            String(describing: AccountPalette.provider("Claude Hub"))
+        )
+    }
+
     func testDonutShareFormatting() {
         XCTAssertEqual(UsageDonut.share(0, of: 100), "0%")
         XCTAssertEqual(UsageDonut.share(50, of: 100), "50%")

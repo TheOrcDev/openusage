@@ -20,7 +20,7 @@ struct AccountsAccordionView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            TokenSpendCard(store: container.tokenSpend, accountSlices: allAccountSlices)
+            TokenSpendCard(store: container.tokenSpend)
             ForEach(families.live) { family in
                 section(family, dimmed: false)
             }
@@ -281,22 +281,6 @@ struct AccountsAccordionView: View {
         families.live.flatMap { $0.groups.map(\.provider.id) }
     }
 
-    private var allAccountSlices: [DonutSlice] {
-        families.live.flatMap { family in
-            displayGroups(family.groups).compactMap { group -> DonutSlice? in
-                let weight = usageWeight(group)
-                guard weight > 0 else { return nil }
-                let label = accountLabel(group.provider)
-                return DonutSlice(
-                    id: group.provider.id,
-                    label: label,
-                    value: weight,
-                    color: AccountPalette.color(for: group.provider.id, in: allAccountIDs)
-                )
-            }
-        }
-    }
-
     private func familySlices(_ family: Family) -> [DonutSlice] {
         displayGroups(family.groups).map { group in
             DonutSlice(
@@ -334,10 +318,9 @@ struct AccountsAccordionView: View {
 
 }
 
-/// Prominent 30-day token total (local logs) with donuts for provider, machine, and account share.
+/// Prominent 30-day token total (local logs) with one donut for the four provider families.
 struct TokenSpendCard: View {
     let store: TokenSpendStore
-    var accountSlices: [DonutSlice] = []
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -364,21 +347,6 @@ struct TokenSpendCard: View {
                         "\(Self.tokens(Int64(slice.value)))  ≈ \(Formatters.currency(slice.detail.flatMap(Double.init) ?? 0, fractionDigits: 0))"
                     }
                 )
-                if summary.showsMachineSplit {
-                    donutBlock(
-                        slices: machineSlices(summary),
-                        size: 40,
-                        trailing: { slice in
-                            "\(Self.tokens(Int64(slice.value)))  ≈ \(Formatters.currency(slice.detail.flatMap(Double.init) ?? 0, fractionDigits: 0))"
-                        }
-                    )
-                }
-                if accountSlices.contains(where: { $0.value > 0 }) {
-                    Text("Accounts")
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(.secondary)
-                    donutBlock(slices: accountSlices, size: 56, trailing: { _ in nil }, columns: 2)
-                }
                 Text(summary.showsMachineSplit
                      ? "From Mac and Ogre session logs, incl. cache reads · API-price estimate"
                      : "From local session logs, incl. cache reads · API-price estimate")
@@ -440,25 +408,13 @@ struct TokenSpendCard: View {
     }
 
     private func providerSlices(_ summary: TokenSpendSummary) -> [DonutSlice] {
-        summary.families.filter { $0.tokens > 0 }.map { family in
+        summary.cardProviders().map { family in
             DonutSlice(
                 id: family.name,
                 label: family.name,
                 value: Double(family.tokens),
                 color: AccountPalette.provider(family.name),
                 detail: String(family.cost)
-            )
-        }
-    }
-
-    private func machineSlices(_ summary: TokenSpendSummary) -> [DonutSlice] {
-        summary.machines.filter { $0.tokens > 0 }.map { machine in
-            DonutSlice(
-                id: machine.name,
-                label: machine.name,
-                value: Double(machine.tokens),
-                color: AccountPalette.provider(machine.name),
-                detail: String(machine.cost)
             )
         }
     }

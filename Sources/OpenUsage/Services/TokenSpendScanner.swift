@@ -39,6 +39,41 @@ struct TokenSpendSummary: Sendable, Equatable {
     var showsMachineSplit: Bool {
         includesOgreMirror || machines.contains { $0.name == "Ogre" && $0.tokens > 0 }
     }
+
+    /// The Last 30 days card always lists these four providers. Tokens and cost are filled
+    /// only when a local source actually measured them (Claude/Codex session logs today).
+    /// Antigravity and Cursor stay at zero rather than being omitted or estimated.
+    func cardProviders() -> [Family] {
+        var lookup: [String: Family] = [:]
+        for family in families {
+            lookup[Self.cardKey(family.name)] = family
+        }
+        return Self.cardSpecs.map { spec in
+            let found = lookup[spec.key]
+            return Family(
+                name: spec.name,
+                tokens: found?.tokens ?? 0,
+                outputTokens: found?.outputTokens ?? 0,
+                cost: found?.cost ?? 0
+            )
+        }
+    }
+
+    private static let cardSpecs: [(key: String, name: String)] = [
+        ("claude", "Claude Hub"),
+        ("codex", "Codex Hub"),
+        ("antigravity", "Antigravity"),
+        ("cursor", "Cursor"),
+    ]
+
+    private static func cardKey(_ name: String) -> String {
+        let lowered = name.lowercased()
+        if lowered.hasPrefix("claude") { return "claude" }
+        if lowered.hasPrefix("codex") { return "codex" }
+        if lowered.hasPrefix("antigravity") { return "antigravity" }
+        if lowered.hasPrefix("cursor") { return "cursor" }
+        return lowered
+    }
 }
 
 final class TokenSpendScanner: @unchecked Sendable {

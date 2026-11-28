@@ -86,6 +86,43 @@ final class TokenSpendScannerTests: XCTestCase {
         XCTAssertEqual(summary.machines.first { $0.name == "Mac" }?.tokens, 0)
     }
 
+    func testCardProvidersAlwaysListsFourSourcesAndLeavesGapsAtZero() {
+        let summary = TokenSpendSummary(
+            families: [
+                .init(name: "Claude", tokens: 100, outputTokens: 10, cost: 2.5),
+                .init(name: "Codex", tokens: 50, outputTokens: 5, cost: 1.25),
+            ],
+            machines: [
+                .init(name: "Mac", tokens: 140, cost: 3.5),
+                .init(name: "Ogre", tokens: 10, cost: 0.25),
+            ],
+            days: 30,
+            computedAt: Date(),
+            scanSeconds: 0.1,
+            includesOgreMirror: true
+        )
+        let rows = summary.cardProviders()
+        XCTAssertEqual(rows.map(\.name), ["Claude Hub", "Codex Hub", "Antigravity", "Cursor"])
+        XCTAssertEqual(rows.map(\.tokens), [100, 50, 0, 0])
+        XCTAssertEqual(rows.map(\.cost), [2.5, 1.25, 0, 0])
+        // Header totals stay the measured families only (Claude + Codex here).
+        XCTAssertEqual(summary.totalTokens, 150)
+        XCTAssertEqual(summary.totalCost, 3.75)
+    }
+
+    func testCardProvidersMatchClaudeHubFamilyName() {
+        let summary = TokenSpendSummary(
+            families: [.init(name: "Claude Hub", tokens: 9, outputTokens: 0, cost: 0.4)],
+            machines: [],
+            days: 30,
+            computedAt: Date(),
+            scanSeconds: 0,
+            includesOgreMirror: false
+        )
+        XCTAssertEqual(summary.cardProviders().first?.tokens, 9)
+        XCTAssertEqual(summary.cardProviders().first?.name, "Claude Hub")
+    }
+
     // MARK: - Fixtures
 
     private func write(_ path: String, _ body: String) throws {
