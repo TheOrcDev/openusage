@@ -343,9 +343,7 @@ struct TokenSpendCard: View {
                 donutBlock(
                     slices: providerSlices(summary),
                     size: 56,
-                    trailing: { slice in
-                        "\(Self.tokens(Int64(slice.value)))  ≈ \(Formatters.currency(slice.detail.flatMap(Double.init) ?? 0, fractionDigits: 0))"
-                    }
+                    trailing: { slice in slice.legendTrailing }
                 )
                 Text(summary.showsMachineSplit
                      ? "From Mac and Ogre session logs, incl. cache reads · API-price estimate"
@@ -412,11 +410,25 @@ struct TokenSpendCard: View {
             DonutSlice(
                 id: family.name,
                 label: family.name,
-                value: Double(family.tokens),
+                value: family.unavailable ? 0 : Double(family.tokens),
                 color: AccountPalette.provider(family.name),
-                detail: String(family.cost)
+                legendTrailing: Self.legendTrailing(family)
             )
         }
+    }
+
+    static func legendTrailing(_ family: TokenSpendSummary.Family) -> String {
+        if family.unavailable { return "n/a" }
+        let tokens = Self.tokens(family.tokens)
+        if family.costEstimated && family.cost == 0 {
+            return tokens
+        }
+        var line = "\(tokens)  ≈ \(Formatters.currency(family.cost, fractionDigits: 0))"
+        if family.costEstimated { line += " est." }
+        if let asOf = family.asOf, CursorSpendScanner.isLagging(latestEvent: asOf, now: Date()) {
+            line += "  as of \(Formatters.monthDayLabel(asOf))"
+        }
+        return line
     }
 
     static func tokens(_ value: Int64) -> String {

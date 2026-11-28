@@ -9,6 +9,8 @@ struct DonutSlice: Identifiable {
     var value: Double
     var color: Color
     var detail: String? = nil
+    /// When set, the legend uses this instead of formatting `value` / `detail`.
+    var legendTrailing: String? = nil
 }
 
 /// Compact donut (SectorMark) sized for the 320pt popover.

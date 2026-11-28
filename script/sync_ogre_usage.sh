@@ -75,6 +75,20 @@ if [ -n "$ZSTD" ]; then
   done < <(find "$MIRROR" -type f -name '*.jsonl.zst' -print0 2>/dev/null)
 fi
 
+# Antigravity / agy conversation DBs (optional — only if Ogre has them).
+AGY_REMOTE=".gemini/antigravity-cli/conversations"
+if "${SSH[@]}" "$SSH_HOST" "test -d \$HOME/$AGY_REMOTE" >/dev/null 2>>"$LOG"; then
+  dest="$MIRROR/gemini-antigravity-cli/conversations"
+  mkdir -p "$dest" || true
+  if /usr/bin/rsync -a --include='*/' --include='*.db' --include='*.db-wal' --include='*.db-shm' --exclude='*' \
+      -e "${SSH[*]}" "$SSH_HOST:$AGY_REMOTE/" "$dest/" >>"$LOG" 2>&1; then
+    copied=$((copied + 1))
+  else
+    failed=$((failed + 1))
+    log "rsync failed for $AGY_REMOTE"
+  fi
+fi
+
 # Keep the existing Mac-only zstd archive helper if present (does not touch Ogre).
 if [ -x "$HOME/bin/codex-unz-archive.sh" ]; then
   "$HOME/bin/codex-unz-archive.sh" >>"$LOG" 2>&1 || true

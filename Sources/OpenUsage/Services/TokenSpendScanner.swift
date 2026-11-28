@@ -18,6 +18,9 @@ struct TokenSpendSummary: Sendable, Equatable {
         var tokens: Int64
         var outputTokens: Int64
         var cost: Double
+        var costEstimated: Bool = false
+        var unavailable: Bool = false
+        var asOf: Date? = nil
     }
 
     struct MachineShare: Sendable, Equatable, Identifiable {
@@ -40,23 +43,47 @@ struct TokenSpendSummary: Sendable, Equatable {
         includesOgreMirror || machines.contains { $0.name == "Ogre" && $0.tokens > 0 }
     }
 
-    /// The Last 30 days card always lists these four providers. Tokens and cost are filled
-    /// only when a local source actually measured them (Claude/Codex session logs today).
-    /// Antigravity and Cursor stay at zero rather than being omitted or estimated.
+    /// The Last 30 days card always lists these four providers. Missing sources are marked
+    /// unavailable (the card shows "n/a") rather than a misleading 0 / $0.
     func cardProviders() -> [Family] {
         var lookup: [String: Family] = [:]
         for family in families {
             lookup[Self.cardKey(family.name)] = family
         }
         return Self.cardSpecs.map { spec in
-            let found = lookup[spec.key]
-            return Family(
-                name: spec.name,
-                tokens: found?.tokens ?? 0,
-                outputTokens: found?.outputTokens ?? 0,
-                cost: found?.cost ?? 0
-            )
+            if let found = lookup[spec.key] {
+                return Family(
+                    name: spec.name,
+                    tokens: found.tokens,
+                    outputTokens: found.outputTokens,
+                    cost: found.cost,
+                    costEstimated: found.costEstimated,
+                    unavailable: found.unavailable,
+                    asOf: found.asOf
+                )
+            }
+            return Family(name: spec.name, tokens: 0, outputTokens: 0, cost: 0, unavailable: true)
         }
+    }
+
+    func inserting(cursor: CursorSpendScanner.Result, scanSeconds: Double? = nil) -> TokenSpendSummary {
+        var next = families.filter { Self.cardKey($0.name) != "cursor" }
+        next.append(Family(
+            name: "Cursor",
+            tokens: cursor.tokens,
+            outputTokens: cursor.outputTokens,
+            cost: cursor.cost,
+            unavailable: cursor.unavailable,
+            asOf: cursor.latestEvent
+        ))
+        return TokenSpendSummary(
+            families: next,
+            machines: machines,
+            days: days,
+            computedAt: computedAt,
+            scanSeconds: scanSeconds ?? self.scanSeconds,
+            includesOgreMirror: includesOgreMirror
+        )
     }
 
     private static let cardSpecs: [(key: String, name: String)] = [
@@ -255,6 +282,8 @@ final class TokenSpendScanner: @unchecked Sendable {
             }
         }
 
+        let antigravity = AntigravitySpendScanner.scan(now: now, days: days, home: home, supportRoot: supportRoot)
+
         let elapsed = Date().timeIntervalSince(start)
         return TokenSpendSummary(
             families: [
@@ -269,6 +298,15 @@ final class TokenSpendScanner: @unchecked Sendable {
                     tokens: codex.mac.tokens + codex.ogre.tokens,
                     outputTokens: codex.mac.output + codex.ogre.output,
                     cost: codex.mac.cost + codex.ogre.cost
+                ),
+                .init(
+                    name: "Antigravity",
+                    tokens: antigravity.tokens,
+                    outputTokens: antigravity.outputTokens,
+                    cost: antigravity.cost,
+                    costEstimated: antigravity.costEstimated,
+                    unavailable: antigravity.unavailable,
+                    asOf: antigravity.latestEvent
                 )
             ],
             machines: [
@@ -553,10 +591,18 @@ final class TokenSpendStore {
         guard !isScanning else { return }
         isScanning = true
         let scanner = scanner
-        let result = await Task.detached(priority: .utility) { scanner.scan() }.value
+        async let fileTask = Task.detached(priority: .utility) { scanner.scan() }.value
+        async let cursorTask = CursorSpendScanner.scan(days: 30)
+        let file = await fileTask
+        let cursor = await cursorTask
+        let result = file.inserting(cursor: cursor)
         summary = result
         isScanning = false
-        let parts = result.families.map { "\($0.name)=\($0.tokens) tokens ~$\(Int($0.cost))" }.joined(separator: ", ")
+        let parts = result.families.map { family -> String in
+            if family.unavailable { return "\(family.name)=n/a" }
+            let est = family.costEstimated ? " est" : ""
+            return "\(family.name)=\(family.tokens) tokens ~$\(Int(family.cost))\(est)"
+        }.joined(separator: ", ")
         let machines = result.machines.map { "\($0.name)=\($0.tokens) ~$\(Int($0.cost))" }.joined(separator: ", ")
         AppLog.info(.config, "token spend \(result.days)d: \(parts) [\(machines)] (scan \(String(format: "%.1f", result.scanSeconds))s)")
     }

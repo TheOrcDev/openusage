@@ -23,7 +23,7 @@ Each provider reads the credentials already on your machine (keychain, auth file
 
 - **Menu bar pins.** Pin metrics to the menu bar (up to 2 per provider); render as compact text or mini bars. The strip hides metrics with no data instead of showing placeholders.
 - **Dashboard popover.** Provider-grouped meters with live reset countdowns, pace indicators, and context menus (pin, hide, used⟷left, countdown⟷exact resets, refresh).
-- **30-day token spend.** A summary card totals tokens (and an API-price estimate) from local session logs, including Ogre via a read-only rsync mirror, with a donut for Claude Hub, Codex Hub, Antigravity, and Cursor. Sources without local token data show 0. Mac and Ogre usage is still counted in the total, with no double counting of hub sessions that appear on both machines.
+- **30-day token spend.** A summary card totals tokens (and an API-price estimate) for Claude Hub, Codex Hub, Antigravity, and Cursor. Claude and Codex come from local session logs, including Ogre via a read-only rsync mirror, with no double counting of hub sessions that appear on both machines. Antigravity is summed from local `agy` conversation databases; Cursor from the dashboard usage CSV (with an “as of” date when that export lags). A source that cannot be read shows n/a rather than 0.
 - **Global shortcut.** Toggle the popover from anywhere — record any combo in Settings.
 - **Customize.** Add/remove widgets, drag-reorder providers and metrics.
 - **Stale-while-revalidate.** Cached values display instantly at launch; refresh runs every 5 minutes.
