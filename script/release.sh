@@ -27,8 +27,8 @@ cd "$ROOT_DIR"
 : "${SPARKLE_PUBLIC_KEY:?set SPARKLE_PUBLIC_KEY to your base64 EdDSA public key}"
 : "${OPENUSAGE_VERSION:?set OPENUSAGE_VERSION, e.g. 0.7.0}"
 
-APP_NAME="OpenUsage"
-BUNDLE_ID="com.robinebers.openusage"
+APP_NAME="OrcUsage"
+BUNDLE_ID="com.orcdev.orcusage"
 MIN_SYSTEM_VERSION="15.0"
 VERSION="$OPENUSAGE_VERSION"
 # CFBundleShortVersionString carries the full version, including any pre-release suffix (e.g.

@@ -20,7 +20,7 @@ struct AccountsAccordionView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            TokenSpendCard(store: container.tokenSpend)
+            TokenSpendCard(store: container.tokenSpend, accountSlices: allAccountSlices)
             ForEach(families.live) { family in
                 section(family, dimmed: false)
             }
@@ -97,6 +97,9 @@ struct AccountsAccordionView: View {
             if isOpen {
                 Divider().padding(.horizontal, 10)
                 VStack(alignment: .leading, spacing: 8) {
+                    if !dimmed, family.groups.count > 1 {
+                        familyShareDonut(family)
+                    }
                     ForEach(displayGroups(family.groups)) { group in
                         accountRow(group, in: family, dimmed: dimmed)
                     }
@@ -135,10 +138,10 @@ struct AccountsAccordionView: View {
                     .truncationMode(.tail)
             }
             Spacer(minLength: 4)
-            if let peak = dimmed ? nil : peakPercent(family) {
-                Text("\(Int(peak.rounded()))%")
+            if let rollup = dimmed ? nil : familySummary(family) {
+                Text(rollup.headline())
                     .font(.system(size: 13, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(Self.color(for: peak))
+                    .foregroundStyle(Self.color(for: rollup.averageUsed))
             }
         }
         .padding(.horizontal, 10)
@@ -151,13 +154,17 @@ struct AccountsAccordionView: View {
     }
 
     private static func usedPercent(_ data: WidgetData) -> Double {
-        let limit = data.limit ?? 100
-        guard limit > 0 else { return 0 }
-        return min(max(data.used / limit * 100, 0), 100)
+        FamilyUsageSummary.usedPercent(data)
     }
 
-    private func peakPercent(_ family: Family) -> Double? {
-        family.groups.flatMap(percentRows).map(Self.usedPercent).max()
+    private func familySummary(_ family: Family) -> FamilyUsageSummary? {
+        let accounts = displayGroups(family.groups).map { group in
+            FamilyUsageSummary.Account(
+                label: accountLabel(group.provider),
+                weeklyUsed: FamilyUsageSummary.weeklyUsed(in: percentRows(group))
+            )
+        }
+        return FamilyUsageSummary.make(accounts: accounts)
     }
 
     private func summary(for family: Family, dimmed: Bool) -> String {
@@ -165,29 +172,20 @@ struct AccountsAccordionView: View {
         if dimmed {
             return groups.map { accountLabel($0.provider) }.joined(separator: ", ")
         }
-        let perAccount = groups.map { group -> (String, Double?) in
-            (accountLabel(group.provider), percentRows(group).map(Self.usedPercent).max())
-        }
-        let atLimit = perAccount.filter { ($0.1 ?? 0) >= 99.5 }.count
-        let withData = perAccount.compactMap { pair in pair.1.map { (pair.0, $0) } }
-        guard !withData.isEmpty else {
-            if family.groups.count == 1, let first = data(for: family.groups[0]).first(where: \.hasData) {
-                return "\(first.title): \(first.isBounded ? first.headline : first.unboundedDetail)"
-            }
-            return "No data yet"
+        if let rollup = familySummary(family), family.groups.count > 1 {
+            return rollup.subtitle()
         }
         if family.groups.count == 1 {
-            return percentRows(family.groups[0])
-                .map { "\($0.title) \(Int(Self.usedPercent($0).rounded()))%" }
-                .joined(separator: " · ")
+            let rows = percentRows(family.groups[0])
+            if !rows.isEmpty {
+                return rows.map { "\($0.title) \(Int(Self.usedPercent($0).rounded()))%" }
+                    .joined(separator: " · ")
+            }
+            if let first = data(for: family.groups[0]).first(where: \.hasData) {
+                return "\(first.title): \(first.isBounded ? first.headline : first.unboundedDetail)"
+            }
         }
-        let best = withData.min { $0.1 < $1.1 }!
-        var parts: [String] = []
-        if atLimit > 0 { parts.append("\(atLimit) of \(family.groups.count) at limit") }
-        if atLimit < family.groups.count {
-            parts.append("most room: \(best.0) \(Int(best.1.rounded()))%")
-        }
-        return parts.joined(separator: " · ")
+        return "No data yet"
     }
 
     /// When emails are hidden, show accounts in stable id order so Account 1, 2, 3 line up.
@@ -203,11 +201,13 @@ struct AccountsAccordionView: View {
 
     private func accountRow(_ group: ProviderGroup, in family: Family, dimmed: Bool) -> some View {
         let rows = data(for: group)
-        let bars = rows.filter { $0.kind == .percent && $0.isBounded && $0.hasData }
+        let meters = rows.filter { $0.kind == .percent && $0.isBounded && $0.hasData }
         let extras = rows.filter { !($0.kind == .percent && $0.isBounded) && $0.hasData && !$0.isChart }
         let plan = AccountPrivacy.sanitize(dataStore.plan(for: group.provider.id))
+        let tint = AccountPalette.color(for: group.provider.id, in: allAccountIDs)
         return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
+                Circle().fill(tint).frame(width: 7, height: 7)
                 Text(accountLabel(group.provider))
                     .font(.system(size: 12, weight: .medium))
                     .lineLimit(1)
@@ -220,15 +220,15 @@ struct AccountsAccordionView: View {
                     ProgressView().controlSize(.mini)
                 }
             }
-            if dimmed || (bars.isEmpty && extras.isEmpty) {
+            if dimmed || (meters.isEmpty && extras.isEmpty) {
                 Text(AccountPrivacy.sanitize(dataStore.errorMessage(for: group.provider.id)) ?? "No data yet")
                     .font(.system(size: 10))
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
             }
             if !dimmed {
-                ForEach(Array(bars.enumerated()), id: \.offset) { _, bar in
-                    miniBar(bar)
+                ForEach(Array(meters.enumerated()), id: \.offset) { _, meter in
+                    miniRing(meter, color: tint)
                 }
                 if !extras.isEmpty {
                     Text(extras.map { "\($0.title): \($0.isBounded ? $0.headline : $0.unboundedDetail)" }.joined(separator: "  ·  "))
@@ -248,30 +248,24 @@ struct AccountsAccordionView: View {
         }
     }
 
-    private func miniBar(_ data: WidgetData) -> some View {
+    private func miniRing(_ data: WidgetData, color: Color) -> some View {
         let percent = Self.usedPercent(data)
         return HStack(spacing: 6) {
+            UsageRing(percent: percent, color: color, size: 16)
             Text(data.title)
                 .font(.system(size: 10))
                 .foregroundStyle(.secondary)
                 .frame(width: 58, alignment: .leading)
                 .lineLimit(1)
-            GeometryReader { proxy in
-                ZStack(alignment: .leading) {
-                    Capsule().fill(.quaternary)
-                    Capsule().fill(Self.color(for: percent))
-                        .frame(width: max(2, proxy.size.width * percent / 100))
-                }
-            }
-            .frame(height: 5)
             Text("\(Int(percent.rounded()))%")
                 .font(.system(size: 10, weight: .medium).monospacedDigit())
+                .foregroundStyle(Self.color(for: percent))
                 .frame(width: 32, alignment: .trailing)
             Text(data.resetLabel ?? "")
                 .font(.system(size: 9))
                 .foregroundStyle(.tertiary)
-                .frame(width: 70, alignment: .trailing)
                 .lineLimit(1)
+            Spacer(minLength: 0)
         }
     }
 
@@ -280,14 +274,73 @@ struct AccountsAccordionView: View {
         if percent >= 70 { return Color(nsColor: .systemOrange) }
         return Color(nsColor: .systemGreen)
     }
+
+    // MARK: - Donut data
+
+    private var allAccountIDs: [String] {
+        families.live.flatMap { $0.groups.map(\.provider.id) }
+    }
+
+    private var allAccountSlices: [DonutSlice] {
+        families.live.flatMap { family in
+            displayGroups(family.groups).compactMap { group -> DonutSlice? in
+                let weight = usageWeight(group)
+                guard weight > 0 else { return nil }
+                let label = accountLabel(group.provider)
+                return DonutSlice(
+                    id: group.provider.id,
+                    label: label,
+                    value: weight,
+                    color: AccountPalette.color(for: group.provider.id, in: allAccountIDs)
+                )
+            }
+        }
+    }
+
+    private func familySlices(_ family: Family) -> [DonutSlice] {
+        displayGroups(family.groups).map { group in
+            DonutSlice(
+                id: group.provider.id,
+                label: accountLabel(group.provider),
+                value: usageWeight(group),
+                color: AccountPalette.color(for: group.provider.id, in: allAccountIDs)
+            )
+        }
+    }
+
+    private func familyShareDonut(_ family: Family) -> some View {
+        let slices = familySlices(family)
+        let total = slices.reduce(0) { $0 + $1.value }
+        return HStack(alignment: .center, spacing: 10) {
+            UsageDonut(slices: slices, size: 52)
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(slices) { slice in
+                    DonutLegendRow(slice: slice, total: max(total, 0.001))
+                }
+            }
+        }
+        .padding(.bottom, 4)
+        .accessibilityLabel("Account share of \(family.name)")
+    }
+
+    /// Weekly used-% if the account has a weekly meter, otherwise the highest bounded meter.
+    private func usageWeight(_ group: ProviderGroup) -> Double {
+        let rows = percentRows(group)
+        if let weekly = rows.first(where: { $0.title.localizedCaseInsensitiveContains("week") }) {
+            return Self.usedPercent(weekly)
+        }
+        return rows.map(Self.usedPercent).max() ?? 0
+    }
+
 }
 
-/// Prominent 30-day token total (local logs) with a per-family breakdown and API-equivalent cost.
+/// Prominent 30-day token total (local logs) with donuts for provider, machine, and account share.
 struct TokenSpendCard: View {
     let store: TokenSpendStore
+    var accountSlices: [DonutSlice] = []
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline) {
                 Text("Last 30 days").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
                 Spacer()
@@ -304,30 +357,31 @@ struct TokenSpendCard: View {
                     Text("≈ \(Formatters.currency(summary.totalCost, fractionDigits: 0))")
                         .font(.system(size: 14, weight: .semibold).monospacedDigit())
                 }
-                VStack(alignment: .leading, spacing: 3) {
-                    ForEach(summary.families) { family in
-                        HStack(spacing: 6) {
-                            ProviderIcon(source: .providerMark(family.name.lowercased()), inset: 0.06)
-                                .frame(width: 12, height: 12)
-                            Text(family.name)
-                                .font(.system(size: 11, weight: .medium))
-                                .frame(width: 44, alignment: .leading)
-                            GeometryReader { proxy in
-                                Capsule().fill(Color.accentColor.opacity(0.7))
-                                    .frame(width: max(2, proxy.size.width * Double(family.tokens) / Double(max(summary.totalTokens, 1))))
-                            }
-                            .frame(height: 4)
-                            Text(Self.tokens(family.tokens))
-                                .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                                .frame(width: 54, alignment: .trailing)
-                            Text("≈ \(Formatters.currency(family.cost, fractionDigits: 0))")
-                                .font(.system(size: 10).monospacedDigit())
-                                .foregroundStyle(.secondary)
-                                .frame(width: 58, alignment: .trailing)
-                        }
+                donutBlock(
+                    slices: providerSlices(summary),
+                    size: 56,
+                    trailing: { slice in
+                        "\(Self.tokens(Int64(slice.value)))  ≈ \(Formatters.currency(slice.detail.flatMap(Double.init) ?? 0, fractionDigits: 0))"
                     }
+                )
+                if summary.showsMachineSplit {
+                    donutBlock(
+                        slices: machineSlices(summary),
+                        size: 40,
+                        trailing: { slice in
+                            "\(Self.tokens(Int64(slice.value)))  ≈ \(Formatters.currency(slice.detail.flatMap(Double.init) ?? 0, fractionDigits: 0))"
+                        }
+                    )
                 }
-                Text("From local session logs, incl. cache reads · API-price estimate")
+                if accountSlices.contains(where: { $0.value > 0 }) {
+                    Text("Accounts")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(.secondary)
+                    donutBlock(slices: accountSlices, size: 56, trailing: { _ in nil }, columns: 2)
+                }
+                Text(summary.showsMachineSplit
+                     ? "From Mac and Ogre session logs, incl. cache reads · API-price estimate"
+                     : "From local session logs, incl. cache reads · API-price estimate")
                     .font(.system(size: 9))
                     .foregroundStyle(.tertiary)
             } else {
@@ -339,6 +393,74 @@ struct TokenSpendCard: View {
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Theme.cardFill, in: Theme.cardShape)
+    }
+
+    private func donutBlock(
+        slices: [DonutSlice],
+        size: CGFloat,
+        trailing: (DonutSlice) -> String?,
+        columns: Int = 1
+    ) -> some View {
+        let total = slices.reduce(0) { $0 + $1.value }
+        let trails: [String: String] = Dictionary(uniqueKeysWithValues: slices.map { slice in
+            (slice.id, trailing(slice) ?? "")
+        })
+        return HStack(alignment: .center, spacing: 10) {
+            UsageDonut(slices: slices, size: size)
+            if columns == 2 {
+                let rows = stride(from: 0, to: slices.count, by: 2).map { i in
+                    Array(slices[i..<min(i + 2, slices.count)])
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                        HStack(alignment: .top, spacing: 6) {
+                            ForEach(row) { slice in
+                                DonutLegendRow(
+                                    slice: slice,
+                                    total: max(total, 0.001),
+                                    trailing: trails[slice.id].flatMap { $0.isEmpty ? nil : $0 }
+                                )
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }
+                    }
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 3) {
+                    ForEach(slices) { slice in
+                        DonutLegendRow(
+                            slice: slice,
+                            total: max(total, 0.001),
+                            trailing: trails[slice.id].flatMap { $0.isEmpty ? nil : $0 }
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private func providerSlices(_ summary: TokenSpendSummary) -> [DonutSlice] {
+        summary.families.filter { $0.tokens > 0 }.map { family in
+            DonutSlice(
+                id: family.name,
+                label: family.name,
+                value: Double(family.tokens),
+                color: AccountPalette.provider(family.name),
+                detail: String(family.cost)
+            )
+        }
+    }
+
+    private func machineSlices(_ summary: TokenSpendSummary) -> [DonutSlice] {
+        summary.machines.filter { $0.tokens > 0 }.map { machine in
+            DonutSlice(
+                id: machine.name,
+                label: machine.name,
+                value: Double(machine.tokens),
+                color: AccountPalette.provider(machine.name),
+                detail: String(machine.cost)
+            )
+        }
     }
 
     static func tokens(_ value: Int64) -> String {

@@ -27,15 +27,14 @@ final class AntigravityProviderTests: XCTestCase {
         ]
         let lines = AntigravityUsageMapper.buildLines(configs)
 
-        XCTAssertEqual(lines.map(\.label), ["Gemini Pro", "Gemini Flash", "Claude"])
-        XCTAssertEqual(used(lines[0]), 50)  // worst Gemini Pro fraction (0.5) -> 50% used
-        XCTAssertEqual(used(lines[1]), 0)   // Flash full
-        XCTAssertEqual(used(lines[2]), 70)  // worst non-Gemini (Claude 0.3) -> 70% used
+        XCTAssertEqual(lines.map(\.label), ["Gemini 5-hour", "Claude & GPT 5-hour"])
+        XCTAssertEqual(used(lines[0]), 50)  // worst Gemini fraction (0.5) -> 50% used
+        XCTAssertEqual(used(lines[1]), 70)  // worst Claude/GPT (0.3) -> 70% used
     }
 
     func testBuildLinesDedupKeepsWorstFractionAndItsReset() {
-        let earlier = Date(timeIntervalSince1970: 1_000)
-        let later = Date(timeIntervalSince1970: 2_000)
+        let earlier = Date(timeIntervalSince1970: 1_767_000_000)
+        let later = Date(timeIntervalSince1970: 1_767_100_000)
         let configs = [
             AntigravityModelConfig(label: "Gemini 3 Pro (High)", modelID: "a", remainingFraction: 0.9, resetTime: later),
             AntigravityModelConfig(label: "Gemini 3 Pro (Low)", modelID: "b", remainingFraction: 0.2, resetTime: earlier)
@@ -53,7 +52,7 @@ final class AntigravityProviderTests: XCTestCase {
             AntigravityModelConfig(label: "Gemini 3.1 Pro (High)", modelID: "ok", remainingFraction: 0.6, resetTime: nil)
         ]
         let lines = AntigravityUsageMapper.buildLines(configs)
-        XCTAssertEqual(lines.map(\.label), ["Gemini Pro"])
+        XCTAssertEqual(lines.map(\.label), ["Gemini 5-hour"])
         XCTAssertEqual(used(lines[0]), 40)
     }
 
@@ -63,19 +62,17 @@ final class AntigravityProviderTests: XCTestCase {
             AntigravityModelConfig(label: "Claude Opus", modelID: "b", remainingFraction: -0.2, resetTime: nil)
         ]
         let lines = AntigravityUsageMapper.buildLines(configs)
-        XCTAssertEqual(used(lines.first { $0.label == "Gemini Pro" }), 0)   // clamped to full
-        XCTAssertEqual(used(lines.first { $0.label == "Claude" }), 100)     // clamped to empty
+        XCTAssertEqual(used(lines.first { $0.label == "Gemini 5-hour" }), 0)   // clamped to full
+        XCTAssertEqual(used(lines.first { $0.label == "Claude & GPT 5-hour" }), 100)     // clamped to empty
     }
 
     func testPoolLabelClassification() {
-        XCTAssertEqual(AntigravityUsageMapper.poolLabel("Gemini 3.1 Pro"), "Gemini Pro")
-        XCTAssertEqual(AntigravityUsageMapper.poolLabel("Gemini 3.5 Flash"), "Gemini Flash")
-        XCTAssertEqual(AntigravityUsageMapper.poolLabel("Gemini 3.1 Flash Lite"), "Gemini Flash")
-        XCTAssertEqual(AntigravityUsageMapper.poolLabel("Claude Opus 4.6"), "Claude")
-        XCTAssertEqual(AntigravityUsageMapper.poolLabel("GPT-OSS 120B"), "Claude")
-        // A Gemini model that is neither Pro nor Flash must stay in a Gemini pool, never Claude.
-        XCTAssertEqual(AntigravityUsageMapper.poolLabel("Gemini Ultra"), "Gemini Pro")
-        XCTAssertEqual(AntigravityUsageMapper.poolLabel("gemini-3"), "Gemini Pro")
+        XCTAssertEqual(AntigravityUsageMapper.poolLabel("Gemini 3.1 Pro"), "Gemini")
+        XCTAssertEqual(AntigravityUsageMapper.poolLabel("Gemini 3.5 Flash"), "Gemini")
+        XCTAssertEqual(AntigravityUsageMapper.poolLabel("Gemini 4 Neon"), "Gemini")
+        XCTAssertEqual(AntigravityUsageMapper.poolLabel("Claude Opus 4.6"), "Claude & GPT")
+        XCTAssertEqual(AntigravityUsageMapper.poolLabel("GPT-OSS 120B"), "Claude & GPT")
+        XCTAssertEqual(AntigravityUsageMapper.poolLabel("gemini-3"), "Gemini")
     }
 
     func testNormalizeLabelStripsTrailingParenthetical() {
@@ -110,7 +107,7 @@ final class AntigravityProviderTests: XCTestCase {
         let parsed = AntigravityUsageMapper.parseUserStatus(Data(json.utf8))
         XCTAssertEqual(parsed?.plan, "Pro")
         let lines = AntigravityUsageMapper.buildLines(parsed?.configs ?? [])
-        XCTAssertEqual(lines.map(\.label), ["Gemini Pro", "Claude"])
+        XCTAssertEqual(lines.map(\.label), ["Gemini 5-hour", "Claude & GPT 5-hour"])
         XCTAssertEqual(used(lines[0]), 50)
         XCTAssertEqual(used(lines[1]), 0)
         XCTAssertNotNil(resetsAt(lines[0]))
@@ -133,7 +130,7 @@ final class AntigravityProviderTests: XCTestCase {
         // isInternal (b) and empty-displayName (d) dropped at parse; blacklist (c) survives to buildLines.
         XCTAssertEqual(configs.count, 2)
         let lines = AntigravityUsageMapper.buildLines(configs)
-        XCTAssertEqual(lines.map(\.label), ["Gemini Pro"])  // c filtered by blacklist
+        XCTAssertEqual(lines.map(\.label), ["Gemini 5-hour"])  // c filtered by blacklist
     }
 
     func testParseCloudCodeModelsTreatsMissingQuotaAsDepleted() {
@@ -157,8 +154,8 @@ final class AntigravityProviderTests: XCTestCase {
                     {"modelId":"gemini-3-flash-preview","remainingFraction":1}]}
         """
         let lines = AntigravityUsageMapper.buildLines(AntigravityUsageMapper.parseQuotaBuckets(Data(json.utf8)))
-        XCTAssertEqual(lines.map(\.label), ["Gemini Pro", "Gemini Flash"])
-        XCTAssertEqual(used(lines[0]), 50)
+        XCTAssertEqual(lines.map(\.label), ["Gemini 5-hour"])
+        XCTAssertEqual(used(lines[0]), 50)  // Pro 50% used, Flash full — same Gemini pool, worst wins
     }
 
     // MARK: - Language server discovery (pure parsing)
@@ -286,16 +283,15 @@ final class AntigravityProviderTests: XCTestCase {
 
         let provider = AntigravityProvider(
             authStore: AntigravityAuthStore(keychain: FakeKeychain(wrapped), files: FakeFiles()),
-            usageClient: AntigravityUsageClient(lsHTTP: routing, http: routing),
+            usageClient: AntigravityUsageClient(lsHTTP: routing, http: routing, processRunner: EmptyProcessRunner()),
             discovery: LanguageServerDiscovery(processRunner: EmptyProcessRunner())
         )
 
         let snapshot = await provider.refresh()
         XCTAssertEqual(snapshot.plan, "Pro")
-        XCTAssertEqual(snapshot.lines.map(\.label), ["Gemini Pro", "Gemini Flash", "Claude"])
+        XCTAssertEqual(snapshot.lines.map(\.label), ["Gemini 5-hour", "Claude & GPT 5-hour"])
         XCTAssertEqual(used(snapshot.lines[0]), 60)
-        XCTAssertEqual(used(snapshot.lines[1]), 0)
-        XCTAssertEqual(used(snapshot.lines[2]), 30)
+        XCTAssertEqual(used(snapshot.lines[1]), 30)
     }
 
     @MainActor
@@ -303,7 +299,7 @@ final class AntigravityProviderTests: XCTestCase {
         let routing = RoutingHTTPClient { _ in HTTPResponse(statusCode: 500, headers: [:], body: Data()) }
         let provider = AntigravityProvider(
             authStore: AntigravityAuthStore(keychain: FakeKeychain(nil), files: FakeFiles()),
-            usageClient: AntigravityUsageClient(lsHTTP: routing, http: routing),
+            usageClient: AntigravityUsageClient(lsHTTP: routing, http: routing, processRunner: EmptyProcessRunner()),
             discovery: LanguageServerDiscovery(processRunner: EmptyProcessRunner())
         )
         let snapshot = await provider.refresh()
@@ -320,7 +316,7 @@ final class AntigravityProviderTests: XCTestCase {
         let wrapped = "go-keyring-base64:" + Data(inner.utf8).base64EncodedString()
         let provider = AntigravityProvider(
             authStore: AntigravityAuthStore(keychain: FakeKeychain(wrapped), files: FakeFiles()),
-            usageClient: AntigravityUsageClient(lsHTTP: routing, http: routing),
+            usageClient: AntigravityUsageClient(lsHTTP: routing, http: routing, processRunner: EmptyProcessRunner()),
             discovery: LanguageServerDiscovery(processRunner: EmptyProcessRunner())
         )
         let snapshot = await provider.refresh()
@@ -342,7 +338,7 @@ final class AntigravityProviderTests: XCTestCase {
         let wrapped = "go-keyring-base64:" + Data(inner.utf8).base64EncodedString()
         let provider = AntigravityProvider(
             authStore: AntigravityAuthStore(keychain: FakeKeychain(wrapped), files: FakeFiles()),
-            usageClient: AntigravityUsageClient(lsHTTP: routing, http: routing),
+            usageClient: AntigravityUsageClient(lsHTTP: routing, http: routing, processRunner: EmptyProcessRunner()),
             discovery: LanguageServerDiscovery(processRunner: EmptyProcessRunner())
         )
         let snapshot = await provider.refresh()
@@ -364,7 +360,7 @@ final class AntigravityProviderTests: XCTestCase {
         let wrapped = "go-keyring-base64:" + Data(inner.utf8).base64EncodedString()
         let provider = AntigravityProvider(
             authStore: AntigravityAuthStore(keychain: FakeKeychain(wrapped), files: FakeFiles()),
-            usageClient: AntigravityUsageClient(lsHTTP: routing, http: routing),
+            usageClient: AntigravityUsageClient(lsHTTP: routing, http: routing, processRunner: EmptyProcessRunner()),
             discovery: LanguageServerDiscovery(processRunner: EmptyProcessRunner())
         )
         let snapshot = await provider.refresh()
@@ -385,7 +381,7 @@ final class AntigravityProviderTests: XCTestCase {
         let wrapped = "go-keyring-base64:" + Data(inner.utf8).base64EncodedString()
         let provider = AntigravityProvider(
             authStore: AntigravityAuthStore(keychain: FakeKeychain(wrapped), files: FakeFiles()),
-            usageClient: AntigravityUsageClient(lsHTTP: routing, http: routing),
+            usageClient: AntigravityUsageClient(lsHTTP: routing, http: routing, processRunner: EmptyProcessRunner()),
             discovery: LanguageServerDiscovery(processRunner: EmptyProcessRunner())
         )
         let snapshot = await provider.refresh()
@@ -411,11 +407,44 @@ final class AntigravityProviderTests: XCTestCase {
         let wrapped = "go-keyring-base64:" + Data(inner.utf8).base64EncodedString()
         let provider = AntigravityProvider(
             authStore: AntigravityAuthStore(keychain: FakeKeychain(wrapped), files: FakeFiles()),
-            usageClient: AntigravityUsageClient(lsHTTP: routing, http: routing),
+            usageClient: AntigravityUsageClient(lsHTTP: routing, http: routing, processRunner: EmptyProcessRunner()),
             discovery: LanguageServerDiscovery(processRunner: EmptyProcessRunner())
         )
         let snapshot = await provider.refresh()
         XCTAssertEqual(snapshot.errorCategory, .network)
+    }
+
+    // MARK: - Quota summary (agy /usage)
+
+    func testParseUsageCommandJSONBuildsWeeklyAndFiveHourLines() {
+        let json = """
+        {"command":{"name":"usage","data":{"groups":[
+          {"name":"Gemini Models","description":"Models within this group: Gemini 4 Neon, Gemini 3.8 Flash","buckets":[
+            {"id":"gemini-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":0.9748,"reset_time":"2026-12-04T22:23:40Z"},
+            {"id":"gemini-5h","name":"Five Hour Limit Remaining","window":"5h","remaining_fraction":0.9822,"reset_time":"2026-11-28T13:23:40Z"}
+          ]},
+          {"name":"Claude and GPT models","description":"Models within this group: Claude Opus 5.5","buckets":[
+            {"id":"3p-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":1,"reset_time":"1970-01-01T00:00:00Z"},
+            {"id":"3p-5h","name":"Five Hour Limit Remaining","window":"5h","remaining_fraction":1,"reset_time":"1970-01-01T00:00:00Z"}
+          ]}
+        ]}}}
+        """
+        let groups = AntigravityUsageMapper.parseUsageCommandJSON(Data(json.utf8))
+        XCTAssertEqual(groups?.count, 2)
+        XCTAssertTrue(AntigravityUsageMapper.usesNeonHigh(groups ?? []))
+        let lines = AntigravityUsageMapper.buildSummaryLines(groups ?? [])
+        XCTAssertEqual(lines.map(\.label), [
+            "Gemini Weekly", "Gemini 5-hour", "Claude & GPT Weekly", "Claude & GPT 5-hour"
+        ])
+        XCTAssertEqual(used(lines[0]), 3)   // 2.52% used, rounded
+        XCTAssertEqual(used(lines[1]), 2)   // 1.78% used, rounded
+        XCTAssertEqual(used(lines[2]), 0)
+        XCTAssertEqual(used(lines[3]), 0)
+        XCTAssertNotNil(resetsAt(lines[0]))
+        XCTAssertNotNil(resetsAt(lines[1]))
+        XCTAssertNil(resetsAt(lines[2]))    // epoch hidden
+        XCTAssertNil(resetsAt(lines[3]))
+        XCTAssertEqual(AntigravityUsageMapper.planWithHighlight("Ultra", groups: groups ?? []), "Ultra · Neon High")
     }
 }
 

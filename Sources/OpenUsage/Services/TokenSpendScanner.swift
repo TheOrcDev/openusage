@@ -2,11 +2,14 @@ import Foundation
 import Darwin
 
 /// TheOrcDev fork: 30-day token spend from local session logs, matching ~/bin/orc-costs
-/// (tokens.py / claude_cost.py / codex_cost.py):
-/// - Claude: every `~/.claude*/projects/**/*.jsonl` (symlinked roots like ~/.claude-hub deduped by real
-///   path); lines with `usage`, skipping `<synthetic>`; deduped by `message.id` + `requestId`.
-/// - Codex: every `~/.codex*/sessions` + `archived_sessions` and the Ogre mirror `~/UsageArchive/codex-unz`;
-///   `last_token_usage` events, model from `turn_context`/`session_meta`; files deduped by name.
+/// (tokens.py / claude_cost.py / codex_cost.py), plus Ogre's mirrored logs:
+/// - Claude: every `~/.claude*/projects/**/*.jsonl` and the Ogre mirror; lines with `usage`, skipping
+///   `<synthetic>`; deduped by `message.id` + `requestId`.
+/// - Codex: every `~/.codex*/sessions` + `archived_sessions`, `~/UsageArchive/codex-unz`, and the Ogre
+///   mirror; `last_token_usage` events, model from `turn_context`/`session_meta`; deduped by event
+///   identity (timestamp + model + token vector) so a hub session that landed on both machines counts once.
+/// Mac logs are attributed first; Ogre only adds events not already seen. Paths under `ogre-mirror`,
+/// `UsageArchive/ogre`, or the older `projects/ogre*` / `sessions/ogre*` nests count as Ogre.
 /// Files are read incrementally (appended bytes only) and kept in memory between passes.
 struct TokenSpendSummary: Sendable, Equatable {
     struct Family: Sendable, Equatable, Identifiable {
@@ -17,13 +20,25 @@ struct TokenSpendSummary: Sendable, Equatable {
         var cost: Double
     }
 
+    struct MachineShare: Sendable, Equatable, Identifiable {
+        var id: String { name }
+        var name: String
+        var tokens: Int64
+        var cost: Double
+    }
+
     var families: [Family]
+    var machines: [MachineShare]
     var days: Int
     var computedAt: Date
     var scanSeconds: Double
+    var includesOgreMirror: Bool
 
     var totalTokens: Int64 { families.reduce(0) { $0 + $1.tokens } }
     var totalCost: Double { families.reduce(0) { $0 + $1.cost } }
+    var showsMachineSplit: Bool {
+        includesOgreMirror || machines.contains { $0.name == "Ogre" && $0.tokens > 0 }
+    }
 }
 
 final class TokenSpendScanner: @unchecked Sendable {
@@ -38,6 +53,7 @@ final class TokenSpendScanner: @unchecked Sendable {
     }
 
     private struct CodexRec {
+        var key: UInt64
         var ts: Int64
         var model: Int32
         var input: Int64      // non-cached input
@@ -58,9 +74,16 @@ final class TokenSpendScanner: @unchecked Sendable {
     private var modelIndex: [String: Int32] = [:]
     private let lock = NSLock()
     let days: Int
+    /// Home directory whose `~/.claude*` / `~/.codex*` trees are scanned. Injectable for tests.
+    let home: String
+    /// `Application Support/OrcUsage`, where `ogre-mirror/` lives. Injectable for tests.
+    let supportRoot: String
 
-    init(days: Int = 30) {
+    init(days: Int = 30, home: String? = nil, supportRoot: String? = nil) {
         self.days = days
+        let resolvedHome = home ?? FileManager.default.homeDirectoryForCurrentUser.path
+        self.home = resolvedHome
+        self.supportRoot = supportRoot ?? "\(resolvedHome)/Library/Application Support/OrcUsage"
     }
 
     // MARK: - Pricing (per 1M tokens), copied from ~/bin/orc-costs/claude_cost.py
@@ -110,12 +133,15 @@ final class TokenSpendScanner: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         let start = Date()
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
         let fileCutoff = now.addingTimeInterval(-Double(days + 1) * 86400)
         let cutoff = Int64(now.timeIntervalSince1970) - Int64(days) * 86400
+        let ogreMirrorPresent = Self.mirrorRootExists(home: home, supportRoot: supportRoot)
 
         // Claude
-        let claudeRoots = Self.uniqueRealRoots(Self.homeEntries(home, prefix: ".claude").map { "\($0)/projects" })
+        let claudeRoots = Self.uniqueRealRoots(
+            Self.homeEntries(home, prefix: ".claude").map { "\($0)/projects" }
+            + Self.mirrorLeaves(home: home, supportRoot: supportRoot, suffix: "projects")
+        )
         let claudeList = Self.jsonlFiles(in: claudeRoots, modifiedAfter: fileCutoff)
         var nextClaude: [String: FileState] = [:]
         for path in claudeList {
@@ -133,6 +159,8 @@ final class TokenSpendScanner: @unchecked Sendable {
             codexRoots.append("\(entry)/archived_sessions")
         }
         codexRoots.append("\(home)/UsageArchive/codex-unz")
+        codexRoots.append(contentsOf: Self.mirrorLeaves(home: home, supportRoot: supportRoot, suffix: "sessions"))
+        codexRoots.append(contentsOf: Self.mirrorLeaves(home: home, supportRoot: supportRoot, suffix: "archived_sessions"))
         codexRoots = Self.uniqueRealRoots(codexRoots)
         let codexList = Self.jsonlFiles(in: codexRoots, modifiedAfter: fileCutoff)
         var nextCodex: [String: FileState] = [:]
@@ -144,33 +172,50 @@ final class TokenSpendScanner: @unchecked Sendable {
         }
         codexFiles = nextCodex
 
+        // Attribute Mac first, then Ogre, so a hub event that landed on both machines counts once as Mac.
+        let claudeOrdered = Self.macFirst(claudeList)
+        let codexOrdered = Self.macFirst(codexList)
+
+        struct Bucket { var tokens: Int64 = 0, output: Int64 = 0, cost: Double = 0 }
+
         // Aggregate Claude (dedupe message.id + requestId within the window).
         var seen = Set<UInt64>()
-        var claudeTokens: Int64 = 0, claudeOut: Int64 = 0, claudeCost = 0.0
-        for path in claudeList {
+        var claude = (mac: Bucket(), ogre: Bucket())
+        for path in claudeOrdered {
             guard let state = claudeFiles[path] else { continue }
+            let ogre = Self.isOgrePath(path)
             for rec in state.claude where rec.ts >= cutoff && seen.insert(rec.key).inserted {
-                claudeTokens += rec.input + rec.output + rec.cacheWrite + rec.cacheRead
-                claudeOut += rec.output
+                let tokens = rec.input + rec.output + rec.cacheWrite + rec.cacheRead
+                var cost = 0.0
                 if rec.model >= 0, let r = Self.claudeRate(models[Int(rec.model)]) {
-                    claudeCost += (Double(rec.input) * r.0 + Double(rec.output) * r.1
+                    cost = (Double(rec.input) * r.0 + Double(rec.output) * r.1
                         + Double(rec.cacheWrite) * r.2 + Double(rec.cacheRead) * r.3) / 1e6
+                }
+                if ogre {
+                    claude.ogre.tokens += tokens; claude.ogre.output += rec.output; claude.ogre.cost += cost
+                } else {
+                    claude.mac.tokens += tokens; claude.mac.output += rec.output; claude.mac.cost += cost
                 }
             }
         }
 
-        // Aggregate Codex (dedupe files by name, first root wins).
+        // Aggregate Codex (dedupe by event identity, not filename — hub sessions can appear twice).
         let codexRates = Self.loadCodexRates()
-        var seenNames = Set<String>()
-        var codexTokens: Int64 = 0, codexOut: Int64 = 0, codexCost = 0.0
-        for path in codexList {
-            guard seenNames.insert((path as NSString).lastPathComponent).inserted,
-                  let state = codexFiles[path] else { continue }
-            for rec in state.codex where rec.ts >= cutoff {
-                codexTokens += rec.input + rec.output + rec.cached
-                codexOut += rec.output
+        var seenEvents = Set<UInt64>()
+        var codex = (mac: Bucket(), ogre: Bucket())
+        for path in codexOrdered {
+            guard let state = codexFiles[path] else { continue }
+            let ogre = Self.isOgrePath(path)
+            for rec in state.codex where rec.ts >= cutoff && seenEvents.insert(rec.key).inserted {
+                let tokens = rec.input + rec.output + rec.cached
+                var cost = 0.0
                 if rec.model >= 0, let r = codexRates[models[Int(rec.model)]] {
-                    codexCost += (Double(rec.input) * r.i + Double(rec.cached) * r.cr + Double(rec.output) * r.o) / 1e6
+                    cost = (Double(rec.input) * r.i + Double(rec.cached) * r.cr + Double(rec.output) * r.o) / 1e6
+                }
+                if ogre {
+                    codex.ogre.tokens += tokens; codex.ogre.output += rec.output; codex.ogre.cost += cost
+                } else {
+                    codex.mac.tokens += tokens; codex.mac.output += rec.output; codex.mac.cost += cost
                 }
             }
         }
@@ -178,12 +223,35 @@ final class TokenSpendScanner: @unchecked Sendable {
         let elapsed = Date().timeIntervalSince(start)
         return TokenSpendSummary(
             families: [
-                .init(name: "Claude", tokens: claudeTokens, outputTokens: claudeOut, cost: claudeCost),
-                .init(name: "Codex", tokens: codexTokens, outputTokens: codexOut, cost: codexCost)
+                .init(
+                    name: "Claude",
+                    tokens: claude.mac.tokens + claude.ogre.tokens,
+                    outputTokens: claude.mac.output + claude.ogre.output,
+                    cost: claude.mac.cost + claude.ogre.cost
+                ),
+                .init(
+                    name: "Codex",
+                    tokens: codex.mac.tokens + codex.ogre.tokens,
+                    outputTokens: codex.mac.output + codex.ogre.output,
+                    cost: codex.mac.cost + codex.ogre.cost
+                )
+            ],
+            machines: [
+                .init(
+                    name: "Mac",
+                    tokens: claude.mac.tokens + codex.mac.tokens,
+                    cost: claude.mac.cost + codex.mac.cost
+                ),
+                .init(
+                    name: "Ogre",
+                    tokens: claude.ogre.tokens + codex.ogre.tokens,
+                    cost: claude.ogre.cost + codex.ogre.cost
+                )
             ],
             days: days,
             computedAt: now,
-            scanSeconds: elapsed
+            scanSeconds: elapsed,
+            includesOgreMirror: ogreMirrorPresent
         )
     }
 
@@ -205,6 +273,49 @@ final class TokenSpendScanner: @unchecked Sendable {
             result.append(real)
         }
         return result
+    }
+
+    /// `~/Library/Application Support/OrcUsage/ogre-mirror` and the `~/UsageArchive/ogre` fallback,
+    /// each `<label>/<suffix>` leaf (e.g. `claude/projects`, `codex-hub/archived_sessions`).
+    private static func mirrorLeaves(home: String, supportRoot: String, suffix: String) -> [String] {
+        let bases = ["\(supportRoot)/ogre-mirror", "\(home)/UsageArchive/ogre"]
+        var roots: [String] = []
+        for base in bases {
+            let names = (try? FileManager.default.contentsOfDirectory(atPath: base)) ?? []
+            for name in names where !name.hasPrefix(".") {
+                roots.append("\(base)/\(name)/\(suffix)")
+            }
+        }
+        return roots
+    }
+
+    private static func mirrorRootExists(home: String, supportRoot: String) -> Bool {
+        let fm = FileManager.default
+        var isDir: ObjCBool = false
+        for path in ["\(supportRoot)/ogre-mirror", "\(home)/UsageArchive/ogre"] {
+            if fm.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue { return true }
+        }
+        return false
+    }
+
+    /// Older syncs nested Ogre trees inside the Mac homes (`projects/ogre`, `sessions/ogre-hub`, …);
+    /// the dedicated mirror uses `ogre-mirror` / `UsageArchive/ogre`.
+    static func isOgrePath(_ path: String) -> Bool {
+        let markers = [
+            "/ogre-mirror/", "/UsageArchive/ogre/",
+            "/projects/ogre/", "/projects/ogre-",
+            "/sessions/ogre/", "/sessions/ogre-"
+        ]
+        return markers.contains { path.contains($0) }
+    }
+
+    /// Mac files first so a shared hub event is attributed to Mac and skipped on Ogre.
+    private static func macFirst(_ paths: [String]) -> [String] {
+        paths.enumerated().sorted { a, b in
+            let ao = isOgrePath(a.element), bo = isOgrePath(b.element)
+            if ao != bo { return !ao && bo }
+            return a.offset < b.offset
+        }.map(\.element)
     }
 
     private static func jsonlFiles(in roots: [String], modifiedAfter cutoff: Date) -> [String] {
@@ -342,9 +453,12 @@ final class TokenSpendScanner: @unchecked Sendable {
               let ts = Self.epoch(parsed.timestamp)
         else { return }
         let cached = usage.cached_input_tokens ?? 0
+        let input = (usage.input_tokens ?? 0) - cached
+        let output = usage.output_tokens ?? 0
+        let key = Self.fnv1a("\(ts)|\(state.model)|\(input)|\(output)|\(cached)")
         state.codex.append(CodexRec(
-            ts: ts, model: state.model,
-            input: (usage.input_tokens ?? 0) - cached, output: usage.output_tokens ?? 0, cached: cached
+            key: key, ts: ts, model: state.model,
+            input: input, output: output, cached: cached
         ))
     }
 
@@ -408,6 +522,7 @@ final class TokenSpendStore {
         summary = result
         isScanning = false
         let parts = result.families.map { "\($0.name)=\($0.tokens) tokens ~$\(Int($0.cost))" }.joined(separator: ", ")
-        AppLog.info(.config, "token spend \(result.days)d: \(parts) (scan \(String(format: "%.1f", result.scanSeconds))s)")
+        let machines = result.machines.map { "\($0.name)=\($0.tokens) ~$\(Int($0.cost))" }.joined(separator: ", ")
+        AppLog.info(.config, "token spend \(result.days)d: \(parts) [\(machines)] (scan \(String(format: "%.1f", result.scanSeconds))s)")
     }
 }

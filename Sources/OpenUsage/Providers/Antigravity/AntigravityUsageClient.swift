@@ -27,6 +27,7 @@ struct AntigravityUsageClient: Sendable {
     static let fetchModelsPath = "/v1internal:fetchAvailableModels"
     static let loadCodeAssistPath = "/v1internal:loadCodeAssist"
     static let retrieveQuotaPath = "/v1internal:retrieveUserQuota"
+    static let retrieveQuotaSummaryPath = "/v1internal:retrieveUserQuotaSummary"
     static let googleOAuthURL = "https://oauth2.googleapis.com/token"
     // Google OAuth "installed application" client credentials, extracted verbatim from the Antigravity
     // app bundle — the same pair the shipped app and the legacy Tauri plugin use. For installed-app OAuth
@@ -40,13 +41,16 @@ struct AntigravityUsageClient: Sendable {
     /// Loopback session that trusts the LS's self-signed cert; remote calls use full validation.
     var lsHTTP: HTTPClient
     var http: HTTPClient
+    var processRunner: ProcessRunning
 
     init(
         lsHTTP: HTTPClient = URLSessionHTTPClient(allowsInsecureLoopback: true),
-        http: HTTPClient = URLSessionHTTPClient()
+        http: HTTPClient = URLSessionHTTPClient(),
+        processRunner: ProcessRunning = SystemProcessRunner()
     ) {
         self.lsHTTP = lsHTTP
         self.http = http
+        self.processRunner = processRunner
     }
 
     /// Call a language-server RPC method. Returns nil on a transport failure (port not the live one).
@@ -70,7 +74,34 @@ struct AntigravityUsageClient: Sendable {
     /// POST a Cloud Code endpoint, trying each base URL in turn. A 401/403 short-circuits to `.authFailed`
     /// (same token would fail on the other base); other non-2xx / transport errors fall through to the
     /// next base and finally `.unavailable`.
-    func cloudCode(path: String, token: String, userAgent: String, body: [String: String]) async -> CloudCodeOutcome {
+    /// Run `agy -p "/usage" --output-format json` when the CLI is installed. Returns nil on a missing
+    /// binary, a non-zero exit, or an empty body — the orchestrator then falls through to the LS / Cloud Code probes.
+    func fetchAgyUsageJSON() async -> Data? {
+        let executable = Self.resolveAgyExecutable()
+        let runner = processRunner
+        return await loadOffMainActor {
+            let result = try? runner.run(
+                executable: executable,
+                arguments: ["-p", "/usage", "--output-format", "json"],
+                environment: [:],
+                timeout: 20
+            )
+            guard let result, result.succeeded, !result.stdout.isEmpty else { return nil }
+            return Data(result.stdout.utf8)
+        }
+    }
+
+    static func resolveAgyExecutable() -> String {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let candidates = [
+            home.appendingPathComponent(".local/bin/agy").path,
+            "/opt/homebrew/bin/agy",
+            "/usr/local/bin/agy"
+        ]
+        return candidates.first { FileManager.default.isExecutableFile(atPath: $0) } ?? "agy"
+    }
+
+        func cloudCode(path: String, token: String, userAgent: String, body: [String: String]) async -> CloudCodeOutcome {
         let payload = (try? JSONSerialization.data(withJSONObject: body)) ?? Data("{}".utf8)
         for base in Self.cloudCodeURLs {
             guard let url = URL(string: base + path) else { continue }

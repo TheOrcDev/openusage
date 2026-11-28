@@ -7,7 +7,7 @@ import Foundation
 /// here: an empty saved order reconciles to plain registry order in `LayoutStore`.
 enum DefaultLayout {
     static let metricIDs: [String] = [
-        "antigravity.geminiPro", "antigravity.geminiFlash", "antigravity.claude",
+        "antigravity.geminiWeekly", "antigravity.geminiFiveHour", "antigravity.claudeWeekly", "antigravity.claudeFiveHour",
 
         "claude.session", "claude.weekly", "claude.trend",
         "claude.extra", "claude.today", "claude.yesterday", "claude.last30",
@@ -48,7 +48,7 @@ enum DefaultLayout {
     /// (`LayoutStore.maxPinsPerProvider`). Filtered to the active
     /// registry by `LayoutStore`, like `metricIDs`.
     static let pinnedMetricIDs: [String] = [
-        "antigravity.geminiPro",
+        "antigravity.geminiWeekly", "antigravity.geminiFiveHour",
         "claude.session", "claude.weekly",
         "codex.session", "codex.weekly",
         "cursor.auto", "cursor.api"
@@ -60,8 +60,8 @@ enum DefaultLayout {
     /// Filtered to the active registry by `LayoutStore`, and only seeded on a genuinely fresh launch
     /// (existing layouts keep everything always-shown unless they reset customization).
     static let expandedMetricIDs: [String] = [
-        // Antigravity: Gemini Pro + Flash stay above the fold; only the non-Gemini (Claude) pool is secondary.
-        "antigravity.claude",
+        // Antigravity: Gemini weekly + 5-hour (the Neon High pool) stay above the fold; Claude/GPT is secondary.
+        "antigravity.claudeWeekly", "antigravity.claudeFiveHour",
         // Claude is de-emphasized: only its Session meter stays above the fold; everything else sits below
         // the caret. The dashboard always keeps ≥1 primary row per provider (it promotes metrics when all
         // are marked secondary), so leaving Session primary is what makes the caret appear at all.

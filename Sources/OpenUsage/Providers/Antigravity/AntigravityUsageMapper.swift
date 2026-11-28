@@ -10,10 +10,10 @@ struct AntigravityModelConfig: Sendable, Equatable {
     var resetTime: Date?
 }
 
-/// Turns Antigravity's per-model quota responses into the app's metric vocabulary. Antigravity exposes
-/// many fine-grained models that share a handful of quota pools, so models collapse into three meters —
-/// "Gemini Pro", "Gemini Flash", and "Claude" (every non-Gemini model, incl. GPT-OSS) — each keeping the
-/// worst (lowest) remaining fraction in its pool.
+/// Turns Antigravity's per-model quota responses into the app's metric vocabulary. Newer quota
+/// summaries (`agy /usage`, RetrieveUserQuotaSummary) expose shared weekly + 5-hour pools; the
+/// per-model endpoints only report a 5-hour remaining fraction, so that fallback collapses every
+/// Gemini model into "Gemini 5-hour" and every Claude/GPT model into "Claude & GPT 5-hour".
 enum AntigravityUsageMapper {
     /// Quotas reset on a rolling 5-hour window.
     static let quotaPeriodMs = 5 * 60 * 60 * 1000
@@ -97,8 +97,8 @@ enum AntigravityUsageMapper {
 
     // MARK: - Line building
 
-    /// Collapse model configs into the three quota-pool meters, keeping the worst fraction per pool and
-    /// ordering Gemini Pro → Gemini Flash → Claude. Blacklisted and empty-label models are dropped.
+    /// Fallback when only per-model 5-hour fractions are available. Gemini models share one pool,
+    /// Claude and GPT share another; weekly windows are omitted because these endpoints don't report them.
     static func buildLines(_ configs: [AntigravityModelConfig]) -> [MetricLine] {
         var pooled: [String: (fraction: Double, resetTime: Date?)] = [:]
         for config in configs {
@@ -108,7 +108,6 @@ enum AntigravityUsageMapper {
 
             let pool = poolLabel(normalizeLabel(label))
             if let existing = pooled[pool] {
-                // Worst-case wins; ties keep the first seen.
                 if config.remainingFraction < existing.fraction {
                     pooled[pool] = (config.remainingFraction, config.resetTime)
                 }
@@ -119,20 +118,10 @@ enum AntigravityUsageMapper {
 
         return pooled
             .sorted { sortKey($0.key) < sortKey($1.key) }
-            .map { line(pool: $0.key, fraction: $0.value.fraction, resetTime: $0.value.resetTime) }
-    }
-
-    static func line(pool: String, fraction: Double, resetTime: Date?) -> MetricLine {
-        let clamped = max(0, min(1, fraction))
-        let used = (1 - clamped) * 100
-        return .progress(
-            label: pool,
-            used: used.rounded(),
-            limit: 100,
-            format: .percent,
-            resetsAt: resetTime,
-            periodDurationMs: quotaPeriodMs
-        )
+            .map { pool, value in
+                let suffix = pool.lowercased().contains("gemini") ? geminiFiveHourLabel : claudeFiveHourLabel
+                return line(pool: suffix, fraction: value.fraction, resetTime: sanitizedReset(value.resetTime), periodDurationMs: quotaPeriodMs)
+            }
     }
 
     // MARK: - Pooling helpers (pure)
@@ -147,22 +136,13 @@ enum AntigravityUsageMapper {
 
     static func poolLabel(_ normalizedLabel: String) -> String {
         let lower = normalizedLabel.lowercased()
-        // Any Gemini model maps to a Gemini pool — Flash variants to "Gemini Flash", everything else
-        // (Pro, Ultra, bare names) to "Gemini Pro" — so a Gemini model never leaks into the Claude pool.
-        if lower.contains("gemini") {
-            return lower.contains("flash") ? "Gemini Flash" : "Gemini Pro"
-        }
-        // Claude, GPT-OSS, and any other non-Gemini model share one pool.
-        return "Claude"
+        // All Gemini models (Neon, Flash, Pro, …) share one quota, matching `agy /usage`.
+        if lower.contains("gemini") { return "Gemini" }
+        return "Claude & GPT"
     }
 
     static func sortKey(_ poolLabel: String) -> String {
-        let lower = poolLabel.lowercased()
-        if lower.contains("gemini"), lower.contains("pro") { return "0a_\(poolLabel)" }
-        if lower.contains("gemini") { return "0b_\(poolLabel)" }
-        if lower.contains("claude"), lower.contains("opus") { return "1a_\(poolLabel)" }
-        if lower.contains("claude") { return "1b_\(poolLabel)" }
-        return "2_\(poolLabel)"
+        poolLabel.lowercased().contains("gemini") ? "0_\(poolLabel)" : "1_\(poolLabel)"
     }
 
     /// Normalize a raw plan/tier string to a short label. LS returns "Google AI Pro" (strip the prefix,

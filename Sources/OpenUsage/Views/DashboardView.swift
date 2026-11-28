@@ -539,7 +539,7 @@ struct DashboardView: View {
     private var footerIdentity: some View {
         // Both lines share the same font and muted style so the footer reads as one block.
         VStack(alignment: .leading, spacing: 0) {
-            Text("OpenUsage \(AppInfo.version)")
+            Text("OrcUsage \(AppInfo.version)")
             if let notice = layout.pinLimitNotice {
                 Text(notice)
                     .foregroundStyle(Theme.notice)

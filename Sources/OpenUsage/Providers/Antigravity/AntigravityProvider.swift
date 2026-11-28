@@ -1,12 +1,12 @@
 import Foundation
 
-/// Tracks per-model quota for Antigravity (Google's Codeium/Windsurf-derived AI IDE). Quotas are
-/// fraction-based and shown as three percent meters: Gemini Pro, Gemini Flash, and Claude (the shared
-/// non-Gemini pool).
+/// Tracks Antigravity quota. `agy /usage` (and RetrieveUserQuotaSummary) reports two shared pools —
+/// Gemini models, and Claude/GPT — each with a weekly and a 5-hour window. Gemini 4 Neon High uses
+/// the Gemini pool; those two meters are listed first and the plan badge calls out Neon High.
 ///
 /// Probe order, best source first:
-/// 1. Antigravity language server (running app) — richest, gives the authoritative plan.
-/// 2. `agy` language server (running CLI).
+/// 1. `agy -p "/usage" --output-format json` — the same numbers the CLI prints.
+/// 2. Antigravity / `agy` language server `RetrieveUserQuotaSummary`, then `GetUserStatus`.
 /// 3. Keychain token → Google Cloud Code (works with the app closed); refreshes via Google OAuth.
 @MainActor
 final class AntigravityProvider: ProviderRuntime {
@@ -31,9 +31,10 @@ final class AntigravityProvider: ProviderRuntime {
 
     var widgetDescriptors: [WidgetDescriptor] {
         [
-            .percent(id: "antigravity.geminiPro", provider: provider, title: "Gemini Pro"),
-            .percent(id: "antigravity.geminiFlash", provider: provider, title: "Gemini Flash"),
-            .percent(id: "antigravity.claude", provider: provider, title: "Claude")
+            .percent(id: "antigravity.geminiWeekly", provider: provider, title: AntigravityUsageMapper.geminiWeeklyLabel),
+            .percent(id: "antigravity.geminiFiveHour", provider: provider, title: AntigravityUsageMapper.geminiFiveHourLabel),
+            .percent(id: "antigravity.claudeWeekly", provider: provider, title: AntigravityUsageMapper.claudeWeeklyLabel),
+            .percent(id: "antigravity.claudeFiveHour", provider: provider, title: AntigravityUsageMapper.claudeFiveHourLabel)
         ]
     }
 
@@ -52,6 +53,9 @@ final class AntigravityProvider: ProviderRuntime {
     }
 
     private func probe() async throws -> StrategyResult {
+        if let result = await probeAgyCLI() {
+            return result
+        }
         if let result = await probeLS(
             processName: "language_server",
             markers: ["antigravity", "antigravity-ide"],
@@ -89,6 +93,15 @@ final class AntigravityProvider: ProviderRuntime {
         }
 
         for endpoint in endpoints {
+            if let summary = await usageClient.callLS(scheme: endpoint.scheme, port: endpoint.port, csrf: discovered.csrf, method: "RetrieveUserQuotaSummary"),
+               (200..<300).contains(summary.statusCode),
+               let groups = AntigravityUsageMapper.parseQuotaSummary(summary.body) {
+                let lines = AntigravityUsageMapper.buildSummaryLines(groups)
+                if !lines.isEmpty {
+                    return StrategyResult(plan: AntigravityUsageMapper.planWithHighlight(nil, groups: groups), lines: lines)
+                }
+            }
+
             guard let response = await usageClient.callLS(scheme: endpoint.scheme, port: endpoint.port, csrf: discovered.csrf, method: "GetUserStatus"),
                   (200..<300).contains(response.statusCode)
             else {
@@ -173,8 +186,33 @@ final class AntigravityProvider: ProviderRuntime {
         case unavailable
     }
 
+    private func probeAgyCLI() async -> StrategyResult? {
+        guard let data = await usageClient.fetchAgyUsageJSON() else { return nil }
+        guard let groups = AntigravityUsageMapper.parseUsageCommandJSON(data) else { return nil }
+        let lines = AntigravityUsageMapper.buildSummaryLines(groups)
+        guard !lines.isEmpty else { return nil }
+        return StrategyResult(plan: AntigravityUsageMapper.planWithHighlight(nil, groups: groups), lines: lines)
+    }
+
     private func fetchCloudCode(token: String) async -> CloudCodeProbe {
-        // Primary: fetchAvailableModels — the full Antigravity model set (Gemini + Claude + GPT-OSS).
+        switch await usageClient.cloudCode(path: AntigravityUsageClient.retrieveQuotaSummaryPath, token: token, userAgent: "agy", body: [:]) {
+        case .ok(let data):
+            if let groups = AntigravityUsageMapper.parseQuotaSummary(data) {
+                let lines = AntigravityUsageMapper.buildSummaryLines(groups)
+                if !lines.isEmpty {
+                    return .success(StrategyResult(
+                        plan: AntigravityUsageMapper.planWithHighlight(await loadPlan(token: token), groups: groups),
+                        lines: lines
+                    ))
+                }
+            }
+        case .authFailed:
+            return .authFailed
+        case .unavailable:
+            break
+        }
+
+        // Fallback: fetchAvailableModels — the full Antigravity model set (Gemini + Claude + GPT-OSS).
         switch await usageClient.cloudCode(path: AntigravityUsageClient.fetchModelsPath, token: token, userAgent: "antigravity", body: [:]) {
         case .authFailed:
             return .authFailed

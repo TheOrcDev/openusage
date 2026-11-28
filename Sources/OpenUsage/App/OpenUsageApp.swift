@@ -34,11 +34,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NSApp.terminate(nil)
             return
         }
-        // Versioned settings migration — replaces the old beta-era "wipe all settings on every update".
-        // MUST run before anything reads or writes UserDefaults (AppKit below, AppearanceSetting, and the
-        // AppContainer stores), so migrated values are in place when the stores load and a genuine fresh
-        // install still presents an empty domain — how the migrator tells a first launch from an upgrade.
-        // Nothing is wiped now; settings carry across updates. See `SettingsMigrator`.
+        // Copy settings from the previous OpenUsage install (com.robinebers.openusage) into this
+        // bundle, then run the versioned settings migration. Both must finish before any store reads
+        // UserDefaults, so accordion state and hidden rows survive the rename.
+        ForkIdentityMigration.migrateIfNeeded()
         SettingsMigrator.migrate()
         // Let only the `SMAppService` login item drive startup: opt out of AppKit's reopen-on-login
         // so a reboot doesn't also restore us and race the login item in the first place. The guard

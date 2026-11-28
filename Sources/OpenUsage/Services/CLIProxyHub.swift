@@ -79,7 +79,7 @@ enum CLIProxyHubError: Error, LocalizedError, Equatable {
         case .loginMissing: return "This login is no longer on the CLIProxyAPI hub."
         case .noToken: return "The hub has no working sign-in for this login. Sign it in again on the hub."
         case .keyRejected: return "The CLIProxyAPI hub rejected the management key."
-        case .invalidResponse: return "The CLIProxyAPI hub sent an answer OpenUsage can’t read."
+        case .invalidResponse: return "The CLIProxyAPI hub sent an answer OrcUsage can’t read."
         case .failed(let status): return "The CLIProxyAPI hub answered with an error (HTTP \(status))."
         }
     }

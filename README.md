@@ -1,11 +1,11 @@
-# OpenUsage
+# OrcUsage
 
-Track your AI coding subscriptions from the macOS menu bar — native Swift edition.
+A TheOrcDev fork of OpenUsage. Track your AI coding subscriptions from the macOS menu bar.
 
-OpenUsage shows how much of your AI coding plans you've used: session and weekly limits, credits, and spend, all in one popover. Pin your most important metrics straight into the menu bar.
+OrcUsage shows how much of your AI coding plans you've used: session and weekly limits, credits, and spend, all in one popover. Pin your most important metrics straight into the menu bar.
 
 <p align="center">
-  <img src="assets/screenshot.jpg" alt="OpenUsage menu bar tracker showing Claude and Codex session, weekly, and spend usage" width="900">
+  <img src="assets/screenshot.jpg" alt="OrcUsage menu bar tracker showing Claude and Codex session, weekly, and spend usage" width="900">
 </p>
 
 ## Supported Providers
@@ -23,6 +23,7 @@ Each provider reads the credentials already on your machine (keychain, auth file
 
 - **Menu bar pins.** Pin metrics to the menu bar (up to 2 per provider); render as compact text or mini bars. The strip hides metrics with no data instead of showing placeholders.
 - **Dashboard popover.** Provider-grouped meters with live reset countdowns, pace indicators, and context menus (pin, hide, used⟷left, countdown⟷exact resets, refresh).
+- **30-day token spend.** A summary card totals Claude and Codex tokens (and an API-price estimate) from local session logs, including Ogre via a read-only rsync mirror, with a Mac vs Ogre split and no double counting of hub sessions that appear on both machines.
 - **Global shortcut.** Toggle the popover from anywhere — record any combo in Settings.
 - **Customize.** Add/remove widgets, drag-reorder providers and metrics.
 - **Stale-while-revalidate.** Cached values display instantly at launch; refresh runs every 5 minutes.

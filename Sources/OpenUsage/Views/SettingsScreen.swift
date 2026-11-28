@@ -72,7 +72,7 @@ struct SettingsScreen: View {
                 // Click-to-record field; its ⓧ clears the combo and disables the shortcut.
                 row("Global Shortcut") {
                     ShortcutRecorderField(name: .togglePopover)
-                        .hoverTooltip("Open OpenUsage from anywhere")
+                        .hoverTooltip("Open OrcUsage from anywhere")
                 }
             }
             section("Appearance") {
@@ -137,7 +137,7 @@ struct SettingsScreen: View {
                 }
                 // Plain-language disclosure of exactly what leaves the machine — coarse counts and
                 // error types only, never account details or usage values.
-                Text("Shares anonymous usage counts and error types to help improve OpenUsage. No account details, credentials, or usage values are sent.")
+                Text("Shares anonymous usage counts and error types to help improve OrcUsage. No account details, credentials, or usage values are sent.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 12)
@@ -179,7 +179,7 @@ struct SettingsScreen: View {
     // MARK: - Advanced (logging)
 
     /// Log-level control plus copy/reveal buttons for the file log. The file lives at a fixed path
-    /// (`~/Library/Logs/OpenUsage/OpenUsage.log`); raising the level here applies live (no restart) and
+    /// (`~/Library/Logs/OrcUsage/OrcUsage.log`); raising the level here applies live (no restart) and
     /// persists across launches. Default Info, Debug is opt-in.
     private var advancedSection: some View {
         section("Advanced") {

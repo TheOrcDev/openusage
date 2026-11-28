@@ -396,6 +396,13 @@ struct WidgetData: Hashable {
         return Formatters.resetRelativeLabel(until: resetsAt)
     }
 
+    /// Percent used right now. Once a window's `resetsAt` is in the past the cached utilization is
+    /// stale (the quota has already opened again), so treat it as 0 until the next refresh.
+    func currentUsed(now: Date = Date()) -> Double {
+        if kind == .percent, let resetsAt, now >= resetsAt { return 0 }
+        return used
+    }
+
     /// Bounded headline / legacy `.text` formatting, delegated to the shared formatter so the popover
     /// and the tray always agree. Unbounded `.values` rows format their values directly (`unboundedDetail`).
     private func format(_ value: Double) -> String {
