@@ -61,6 +61,7 @@ enum AntigravitySpendScanner {
             estimated = true
         }
 
+        AppLog.info(.config, "antigravity 30d spend: files=\(files.count) steps=\(steps) tokens=\(tokens)")
         return Result(
             tokens: tokens,
             outputTokens: output,
@@ -116,19 +117,52 @@ enum AntigravitySpendScanner {
     }
 
     static func usageRecords(in path: String) -> [UsageRec] {
+        if let recs = readUsageRecords(opening: path), !recs.isEmpty {
+            return recs
+        }
+        // A live agy writer can briefly lock the file, or a prepare can fail mid-checkpoint;
+        // snapshot to a temp copy and retry. Empty files stay empty.
+        let fm = FileManager.default
+        let temp = fm.temporaryDirectory.appendingPathComponent("agy-spend-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: temp) }
+        guard let snapshot = snapshotConversation(at: path, into: temp) else { return [] }
+        return readUsageRecords(opening: snapshot) ?? []
+    }
+
+    private static func snapshotConversation(at path: String, into dir: URL) -> String? {
+        let fm = FileManager.default
+        do {
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            let src = URL(fileURLWithPath: path)
+            let dest = dir.appendingPathComponent(src.lastPathComponent)
+            try fm.copyItem(at: src, to: dest)
+            for suffix in ["-wal", "-shm"] {
+                let side = path + suffix
+                if fm.fileExists(atPath: side) {
+                    try fm.copyItem(at: URL(fileURLWithPath: side), to: URL(fileURLWithPath: dest.path + suffix))
+                }
+            }
+            return dest.path
+        } catch {
+            return nil
+        }
+    }
+
+    private static func readUsageRecords(opening path: String) -> [UsageRec]? {
         var db: OpaquePointer?
         let flags = SQLITE_OPEN_READONLY | SQLITE_OPEN_URI | SQLITE_OPEN_NOMUTEX
         let uri = "file:\(path)?mode=ro"
         guard sqlite3_open_v2(uri, &db, flags, nil) == SQLITE_OK, let db else {
-            if db != nil { sqlite3_close(db) }
-            return []
+            if let db { sqlite3_close(db) }
+            return nil
         }
         defer { sqlite3_close(db) }
+        sqlite3_busy_timeout(db, 2000)
 
         var stmt: OpaquePointer?
         let sql = "SELECT metadata FROM steps WHERE metadata IS NOT NULL"
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
-            return []
+            return nil
         }
         defer { sqlite3_finalize(stmt) }
 
