@@ -7,7 +7,7 @@ import SwiftUI
 /// Customize. It replaces the old separate Settings window, which forced the popover closed every
 /// time it opened. Sections are Customize-style cards (caption header over a rounded card of rows)
 /// so the popover keeps one visual language; controls sit on each row's trailing edge like
-/// System Settings. The footer already shows the version; the release build adds an "Updates" section
+/// System Settings. The footer shows the app name (no version). The release build adds an "Updates" section
 /// (auto-check, beta channel, and a full-width manual check button).
 struct SettingsScreen: View {
     @Environment(AppContainer.self) private var container
@@ -158,7 +158,7 @@ struct SettingsScreen: View {
                             .settingsSwitchStyle()
                             .hoverTooltip("Receive pre-release builds before they ship to everyone")
                     }
-                    // No version label here — the footer already shows it. The frame goes on the label so
+                    // No version label here (the footer also omits it). The frame goes on the label so
                     // the glass background stretches the full row width instead of hugging the text.
                     // (Glass on macOS 26+, bordered fallback on macOS 15.)
                     Button { updater.checkForUpdates() } label: {

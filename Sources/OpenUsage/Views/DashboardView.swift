@@ -532,14 +532,15 @@ struct DashboardView: View {
 
     /// Leading side of the footer. Normal mode shows the app name with the live "Next update in …"
     /// line beneath it; Customize mode shows the pin count ("4 pinned") in the same slot.
-    /// Settings keeps the normal identity — the version line doubles as the About info there.
+    /// Settings keeps the same identity. The marketing version is intentionally not shown here
+    /// (or in About); it remains in the bundle's Info.plist for CFBundle* requirements.
     /// A denied pin attempt swaps either line for the reason (in orange), played with the macOS
     /// deny shake — the wrong-password idiom — on every blocked click.
     @ViewBuilder
     private var footerIdentity: some View {
         // Both lines share the same font and muted style so the footer reads as one block.
         VStack(alignment: .leading, spacing: 0) {
-            Text("OrcUsage \(AppInfo.version)")
+            Text("OrcUsage")
             if let notice = layout.pinLimitNotice {
                 Text(notice)
                     .foregroundStyle(Theme.notice)
