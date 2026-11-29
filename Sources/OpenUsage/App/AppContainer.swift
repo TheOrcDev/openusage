@@ -108,6 +108,7 @@ final class AppContainer {
             )
         })
         self.refreshTask = Self.startPeriodicRefresh(dataStore: dataStore, telemetry: telemetry)
+        tokenSpend.snapshots = { [dataStore] in dataStore.snapshots }
         tokenSpend.start()
         localAPI.start()
     }

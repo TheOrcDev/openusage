@@ -23,6 +23,12 @@ struct TokenSpendSummary: Sendable, Equatable {
         var asOf: Date? = nil
     }
 
+    struct DaySpend: Sendable, Equatable {
+        var start: Date
+        var tokens: Int64
+        var cost: Double
+    }
+
     struct MachineShare: Sendable, Equatable, Identifiable {
         var id: String { name }
         var name: String
@@ -36,9 +42,16 @@ struct TokenSpendSummary: Sendable, Equatable {
     var computedAt: Date
     var scanSeconds: Double
     var includesOgreMirror: Bool
+    /// Log-based 30-day totals, kept when `families` are a reset-window estimate.
+    var logTotalTokens: Int64 = 0
+    var logTotalCost: Double = 0
+    var resetAccounts: [ResetAccountRow] = []
+    var dailyClaude: [DaySpend] = []
+    var dailyCodex: [DaySpend] = []
 
-    var totalTokens: Int64 { families.reduce(0) { $0 + $1.tokens } }
-    var totalCost: Double { families.reduce(0) { $0 + $1.cost } }
+    var totalTokens: Int64 { families.reduce(0) { $0 + ($1.unavailable ? 0 : $1.tokens) } }
+    var totalCost: Double { families.reduce(0) { $0 + ($1.unavailable ? 0 : $1.cost) } }
+    var hasLogTotal: Bool { logTotalTokens > 0 || logTotalCost > 0 }
     var showsMachineSplit: Bool {
         includesOgreMirror || machines.contains { $0.name == "Ogre" && $0.tokens > 0 }
     }
@@ -82,7 +95,12 @@ struct TokenSpendSummary: Sendable, Equatable {
             days: days,
             computedAt: computedAt,
             scanSeconds: scanSeconds ?? self.scanSeconds,
-            includesOgreMirror: includesOgreMirror
+            includesOgreMirror: includesOgreMirror,
+            logTotalTokens: logTotalTokens,
+            logTotalCost: logTotalCost,
+            resetAccounts: resetAccounts,
+            dailyClaude: dailyClaude,
+            dailyCodex: dailyCodex
         )
     }
 
@@ -93,7 +111,7 @@ struct TokenSpendSummary: Sendable, Equatable {
         ("cursor", "Cursor"),
     ]
 
-    private static func cardKey(_ name: String) -> String {
+    static func cardKey(_ name: String) -> String {
         let lowered = name.lowercased()
         if lowered.hasPrefix("claude") { return "claude" }
         if lowered.hasPrefix("codex") { return "codex" }
@@ -239,10 +257,25 @@ final class TokenSpendScanner: @unchecked Sendable {
         let codexOrdered = Self.macFirst(codexList)
 
         struct Bucket { var tokens: Int64 = 0, output: Int64 = 0, cost: Double = 0 }
+        let calendar = Calendar.current
+        func dayStart(_ ts: Int64) -> Date {
+            calendar.startOfDay(for: Date(timeIntervalSince1970: TimeInterval(ts)))
+        }
+        func addDay(_ buckets: inout [Date: Bucket], _ ts: Int64, tokens: Int64, cost: Double) {
+            let day = dayStart(ts)
+            var bucket = buckets[day] ?? Bucket()
+            bucket.tokens += tokens
+            bucket.cost += cost
+            buckets[day] = bucket
+        }
+        func points(_ buckets: [Date: Bucket]) -> [TokenSpendSummary.DaySpend] {
+            buckets.keys.sorted().map { TokenSpendSummary.DaySpend(start: $0, tokens: buckets[$0]!.tokens, cost: buckets[$0]!.cost) }
+        }
 
         // Aggregate Claude (dedupe message.id + requestId within the window).
         var seen = Set<UInt64>()
         var claude = (mac: Bucket(), ogre: Bucket())
+        var claudeDays: [Date: Bucket] = [:]
         for path in claudeOrdered {
             guard let state = claudeFiles[path] else { continue }
             let ogre = Self.isOgrePath(path)
@@ -253,6 +286,7 @@ final class TokenSpendScanner: @unchecked Sendable {
                     cost = (Double(rec.input) * r.0 + Double(rec.output) * r.1
                         + Double(rec.cacheWrite) * r.2 + Double(rec.cacheRead) * r.3) / 1e6
                 }
+                addDay(&claudeDays, rec.ts, tokens: tokens, cost: cost)
                 if ogre {
                     claude.ogre.tokens += tokens; claude.ogre.output += rec.output; claude.ogre.cost += cost
                 } else {
@@ -265,6 +299,7 @@ final class TokenSpendScanner: @unchecked Sendable {
         let codexRates = Self.loadCodexRates()
         var seenEvents = Set<UInt64>()
         var codex = (mac: Bucket(), ogre: Bucket())
+        var codexDays: [Date: Bucket] = [:]
         for path in codexOrdered {
             guard let state = codexFiles[path] else { continue }
             let ogre = Self.isOgrePath(path)
@@ -274,6 +309,7 @@ final class TokenSpendScanner: @unchecked Sendable {
                 if rec.model >= 0, let r = codexRates[models[Int(rec.model)]] {
                     cost = (Double(rec.input) * r.i + Double(rec.cached) * r.cr + Double(rec.output) * r.o) / 1e6
                 }
+                addDay(&codexDays, rec.ts, tokens: tokens, cost: cost)
                 if ogre {
                     codex.ogre.tokens += tokens; codex.ogre.output += rec.output; codex.ogre.cost += cost
                 } else {
@@ -324,7 +360,11 @@ final class TokenSpendScanner: @unchecked Sendable {
             days: days,
             computedAt: now,
             scanSeconds: elapsed,
-            includesOgreMirror: ogreMirrorPresent
+            includesOgreMirror: ogreMirrorPresent,
+            logTotalTokens: claude.mac.tokens + claude.ogre.tokens + codex.mac.tokens + codex.ogre.tokens + antigravity.tokens,
+            logTotalCost: claude.mac.cost + claude.ogre.cost + codex.mac.cost + codex.ogre.cost + antigravity.cost,
+            dailyClaude: points(claudeDays),
+            dailyCodex: points(codexDays)
         )
     }
 
@@ -576,6 +616,8 @@ final class TokenSpendStore {
     private let scanner = TokenSpendScanner(days: 30)
     private var loop: Task<Void, Never>?
     static let interval: Duration = .seconds(300)
+    /// Live provider snapshots (window %, official last-30, plan). Set from AppContainer.
+    var snapshots: @MainActor () -> [String: ProviderSnapshot] = { [:] }
 
     func start() {
         guard loop == nil else { return }
@@ -595,7 +637,9 @@ final class TokenSpendStore {
         async let cursorTask = CursorSpendScanner.scan(days: 30)
         let file = await fileTask
         let cursor = await cursorTask
-        let result = file.inserting(cursor: cursor)
+        let combined = file.inserting(cursor: cursor)
+        let snaps = snapshots()
+        let result = ResetSpendEstimator.apply(to: combined, snapshots: snaps)
         summary = result
         isScanning = false
         let parts = result.families.map { family -> String in
@@ -604,6 +648,12 @@ final class TokenSpendStore {
             return "\(family.name)=\(family.tokens) tokens ~$\(Int(family.cost))\(est)"
         }.joined(separator: ", ")
         let machines = result.machines.map { "\($0.name)=\($0.tokens) ~$\(Int($0.cost))" }.joined(separator: ", ")
-        AppLog.info(.config, "token spend \(result.days)d: \(parts) [\(machines)] (scan \(String(format: "%.1f", result.scanSeconds))s)")
+        AppLog.info(.config, "token spend \(result.days)d reset-est: \(parts) from logs \(result.logTotalTokens) ~$\(Int(result.logTotalCost)) [\(machines)] (scan \(String(format: "%.1f", result.scanSeconds))s)")
+        if !result.resetAccounts.isEmpty {
+            let rows = result.resetAccounts.map { row in
+                "\(row.family)/\(row.label) resets=\(String(format: "%.2f", row.resetsUsed)) avgTok=\(row.avgTokens) tot=\(row.tokens) ~$\(Int(row.cost))"
+            }.joined(separator: "; ")
+            AppLog.info(.config, "reset spend accounts: \(rows)")
+        }
     }
 }

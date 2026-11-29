@@ -340,14 +340,40 @@ struct TokenSpendCard: View {
                     Text("≈ \(Formatters.currency(summary.totalCost, fractionDigits: 0))")
                         .font(.system(size: 14, weight: .semibold).monospacedDigit())
                 }
+                if summary.hasLogTotal {
+                    Text("from logs: \(Self.tokens(summary.logTotalTokens))  ≈ \(Formatters.currency(summary.logTotalCost, fractionDigits: 0))")
+                        .font(.system(size: 10).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
                 donutBlock(
                     slices: providerSlices(summary),
                     size: 56,
                     trailing: { slice in slice.legendTrailing }
                 )
-                Text(summary.showsMachineSplit
-                     ? "From Mac and Ogre session logs, incl. cache reads · API-price estimate"
-                     : "From local session logs, incl. cache reads · API-price estimate")
+                if !summary.resetAccounts.isEmpty {
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(summary.resetAccounts) { row in
+                            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                                Text(row.label)
+                                    .lineLimit(1)
+                                if let plan = row.plan, !plan.isEmpty {
+                                    Text(plan).foregroundStyle(.tertiary)
+                                }
+                                Spacer(minLength: 4)
+                                Text(Self.resetRowTrailing(row))
+                                    .monospacedDigit()
+                                    .foregroundStyle(.secondary)
+                            }
+                            .font(.system(size: 8))
+                        }
+                    }
+                    .padding(.top, 2)
+                }
+                Text(summary.resetAccounts.isEmpty
+                     ? (summary.showsMachineSplit
+                        ? "From Mac and Ogre session logs, incl. cache reads · API-price estimate"
+                        : "From local session logs, incl. cache reads · API-price estimate")
+                     : "Reset-window estimate at API prices · from logs is the session-log sum")
                     .font(.system(size: 9))
                     .foregroundStyle(.tertiary)
             } else {
@@ -428,6 +454,14 @@ struct TokenSpendCard: View {
         if let asOf = family.asOf, CursorSpendScanner.isLagging(latestEvent: asOf, now: Date()) {
             line += "  as of \(Formatters.monthDayLabel(asOf))"
         }
+        return line
+    }
+
+    static func resetRowTrailing(_ row: ResetAccountRow) -> String {
+        let resets = row.resetsUsed.formatted(.number.precision(.fractionLength(0...2)))
+        let avg = tokens(row.avgTokens)
+        let total = tokens(row.tokens)
+        var line = "\(avg)/\(row.windowLabel.lowercased()) × \(resets)  \(total)  ≈ \(Formatters.currency(row.cost, fractionDigits: 0))"
         return line
     }
 
