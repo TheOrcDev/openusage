@@ -340,11 +340,6 @@ struct TokenSpendCard: View {
                     Text("≈ \(Formatters.currency(summary.totalCost, fractionDigits: 0))")
                         .font(.system(size: 14, weight: .semibold).monospacedDigit())
                 }
-                if summary.hasLogTotal {
-                    Text("from logs: \(Self.tokens(summary.logTotalTokens))  ≈ \(Formatters.currency(summary.logTotalCost, fractionDigits: 0))")
-                        .font(.system(size: 10).monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
                 donutBlock(
                     slices: providerSlices(summary),
                     size: 56,
@@ -373,7 +368,7 @@ struct TokenSpendCard: View {
                      ? (summary.showsMachineSplit
                         ? "From Mac and Ogre session logs, incl. cache reads · API-price estimate"
                         : "From local session logs, incl. cache reads · API-price estimate")
-                     : "Reset-window estimate at API prices · from logs is the session-log sum")
+                     : "Reset-window estimate at API prices")
                     .font(.system(size: 9))
                     .foregroundStyle(.tertiary)
             } else {
