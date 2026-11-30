@@ -55,36 +55,31 @@ struct UsageDonut: View {
     }
 }
 
-/// Tiny used/remaining ring for an account's session or weekly row. `color` is the account's
-/// palette color; the unused remainder is a quiet track.
-struct UsageRing: View {
+/// Compact horizontal meter for an account's session or weekly row. `color` is the
+/// account's palette color; the unused remainder is a quiet rounded track.
+struct UsageBar: View {
     var percent: Double
     var color: Color
-    var size: CGFloat = 16
+    var height: CGFloat = 6
 
     var body: some View {
         let used = min(max(percent, 0), 100)
-        let rest = max(100 - used, 0)
-        Chart {
-            SectorMark(
-                angle: .value("Used", max(used, 0.001)),
-                innerRadius: .ratio(0.64),
-                angularInset: 0.5
-            )
-            .foregroundStyle(color)
-            SectorMark(
-                angle: .value("Left", max(rest, 0.001)),
-                innerRadius: .ratio(0.64),
-                angularInset: 0.5
-            )
-            .foregroundStyle(Color.primary.opacity(0.08))
+        GeometryReader { proxy in
+            ZStack(alignment: .leading) {
+                Capsule().fill(.quaternary)
+                Capsule()
+                    .fill(color)
+                    .frame(width: Self.fillWidth(track: proxy.size.width, percent: used, height: height))
+            }
         }
-        .chartLegend(.hidden)
-        .chartXAxis(.hidden)
-        .chartYAxis(.hidden)
-        .frame(width: size, height: size)
-        .rotationEffect(.degrees(-90))
+        .frame(maxWidth: .infinity, minHeight: height, maxHeight: height)
         .accessibilityHidden(true)
+    }
+
+    /// Non-zero fills are at least a capsule-end wide so 1–2% doesn't vanish; 100% uses the full track.
+    static func fillWidth(track: CGFloat, percent: Double, height: CGFloat) -> CGFloat {
+        guard percent > 0, track > 0 else { return 0 }
+        return min(track, max(height, track * percent / 100))
     }
 }
 

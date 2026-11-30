@@ -228,7 +228,7 @@ struct AccountsAccordionView: View {
             }
             if !dimmed {
                 ForEach(Array(meters.enumerated()), id: \.offset) { _, meter in
-                    miniRing(meter, color: tint)
+                    miniBar(meter, color: tint)
                 }
                 if !extras.isEmpty {
                     Text(extras.map { "\($0.title): \($0.isBounded ? $0.headline : $0.unboundedDetail)" }.joined(separator: "  ·  "))
@@ -248,15 +248,15 @@ struct AccountsAccordionView: View {
         }
     }
 
-    private func miniRing(_ data: WidgetData, color: Color) -> some View {
+    private func miniBar(_ data: WidgetData, color: Color) -> some View {
         let percent = Self.usedPercent(data)
-        return HStack(spacing: 6) {
-            UsageRing(percent: percent, color: color, size: 16)
+        return HStack(alignment: .center, spacing: 6) {
             Text(data.title)
                 .font(.system(size: 10))
                 .foregroundStyle(.secondary)
-                .frame(width: 58, alignment: .leading)
+                .frame(width: 64, alignment: .leading)
                 .lineLimit(1)
+            UsageBar(percent: percent, color: color)
             Text("\(Int(percent.rounded()))%")
                 .font(.system(size: 10, weight: .medium).monospacedDigit())
                 .foregroundStyle(Self.color(for: percent))
@@ -265,7 +265,7 @@ struct AccountsAccordionView: View {
                 .font(.system(size: 9))
                 .foregroundStyle(.tertiary)
                 .lineLimit(1)
-            Spacer(minLength: 0)
+                .frame(width: 96, alignment: .leading)
         }
     }
 
